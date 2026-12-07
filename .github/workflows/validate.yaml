@@ -20,3 +20,6 @@ jobs:
         uses: "hacs/action@main"
         with:
           category: "integration"
+          # Fork: not listed in the Marketplace store, so skip the store-listing
+          # checks for repository settings (issues are off on forks, no topics).
+          ignore: "issues topics"
