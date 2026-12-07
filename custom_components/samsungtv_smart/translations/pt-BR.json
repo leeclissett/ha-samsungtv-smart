@@ -2,10 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "Samsung TV Smart - Authentication",
-        "description": "Insira as informações da sua TV Samsung.O token SmartThings é opcional, mas muito sugerido.\nDepois de confirmar os dados, verá um pop-up na TV solicitando uma autorização.",
+        "title": "Samsung TV Smart - Conexão",
+        "description": "Escolha como conectar a TV.\n\n**Somente local** não precisa de conta: liga/desliga, volume, entradas, aplicativos, ajustes de imagem e som e o modo Arte funcionam pela sua rede. O SmartThings adiciona a medição de consumo, o sensor de luz ambiente e algumas funções só na nuvem; sua API exige um plano do SmartThings, e você pode adicioná-lo depois em Reconfigurar.\n\nStatus OAuth: {oauth_status}",
         "data": {
-          "auth_method": "Authentication Method"
+          "auth_method": "Conexão"
         }
       },
       "pick_implementation": {
@@ -66,6 +66,55 @@
           "st_devices": "Dispositivo SmartThings",
           "device_id": "ID do dispositivo SmartThings"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigurar Samsung TV",
+        "description": "Escolha o que alterar para esta TV.",
+        "menu_options": {
+          "reconfigure_connection": "Conexão (endereço IP e porta)",
+          "reconfigure_auth": "Autenticação (OAuth2 / PAT / SmartThings)",
+          "reconfigure_ip_control": "IP Control (ligar e emparelhar de forma confiável)",
+          "reconfigure_st_device": "Dispositivo SmartThings (revincular após um reparo)"
+        }
+      },
+      "reconfigure_connection": {
+        "title": "Conexão",
+        "description": "Atualize o endereço IP da TV e a porta WebSocket. Use 8001, a menos que sua TV responda apenas na porta SSL 8002.",
+        "data": {
+          "host": "Endereço IP da TV",
+          "port": "Porta"
+        }
+      },
+      "reconfigure_auth": {
+        "title": "Autenticação",
+        "description": "Escolha como o Home Assistant se autentica com esta TV. Para OAuth2, basta selecioná-lo e enviar: o fluxo de login inicia automaticamente (os campos abaixo são ignorados). Para PAT, cole um token de acesso pessoal do SmartThings. Para a Integração SmartThings, escolha uma entrada existente.",
+        "data": {
+          "auth_method": "Método de autenticação",
+          "api_key": "Token de acesso pessoal (PAT) do SmartThings",
+          "st_entry_unique_id": "Integração SmartThings"
+        }
+      },
+      "reconfigure_ip_control": {
+        "title": "IP Control",
+        "description": "O IP Control oferece ligar/desligar confiável (mesmo no Modo Arte) sem o SmartThings. Status atual: {status}.\n\nMarque «Emparelhar agora» para (re)emparelhar a TV — ela deve estar LIGADA na visualização normal com o controle IP habilitado. As opções abaixo aparecem após o emparelhamento.",
+        "data": {
+          "pair_now": "Emparelhar agora",
+          "enable_ip_control": "Habilitar IP Control",
+          "ip_control_art_mode": "Alternar o Modo Arte via IP Control"
+        }
+      },
+      "reconfigure_ip_pair": {
+        "title": "Emparelhar IP Control",
+        "description": "Emparelha a interface IP Control da TV.\n\nAntes de continuar:\n1. A TV deve estar LIGADA e em visualização NORMAL — não no Modo Arte.\n2. Habilite o controle IP: Configurações → Todas as configurações → Conexão → Rede → Configurações de especialista → Habilitar controle IP.\n\nAceite a solicitação de autorização na TV quando ela aparecer. Status atual: {status}."
+      },
+      "local": {
+        "title": "Conexão local",
+        "description": "Informe o endereço IP da TV e um nome. Nenhuma conta SmartThings é necessária. Na primeira vez, aceite o pedido de conexão na tela da TV.",
+        "data": {
+          "host": "TV IP Address",
+          "name": "Device Name",
+          "use_ha_name_for_ws": "Use Home Assistant location name for WebSocket"
+        }
       }
     },
     "error": {
@@ -75,7 +124,10 @@
       "wrong_api_key": "Token errado do SmartThings.",
       "st_device_not_found": "ID de TV SmartThings não encontrado.",
       "st_device_used": "ID de TV SmartThings já está em uso.",
-      "not_successful": "Não é possível criar uma conexão WebSocket com essa TV Samsung."
+      "not_successful": "Não é possível criar uma conexão WebSocket com essa TV Samsung.",
+      "ip_control_pair_failed": "Falha no emparelhamento do IP Control. Verifique se a TV está LIGADA na visualização normal (não no Modo Arte) e se o controle IP está habilitado nas Configurações, depois tente novamente.",
+      "ip_control_unreachable": "Não foi possível acessar a TV na porta 1516. Nada está escutando ali: nem o estado de energia da TV nem a configuração do controle IP são a causa. Provavelmente este modelo não tem servidor IP Control — é um recurso da Samsung ausente em muitas TVs, especialmente nas mais antigas. Todo o resto da integração funciona sem ele; apenas as entidades de luz de fundo, tom de cor, calibração de imagem e reinicialização precisam dele.",
+      "ip_control_no_host": "Nenhum host de TV está configurado para esta entrada."
     },
     "abort": {
       "already_configured": "Essa TV Samsung já está configurada.",
@@ -90,7 +142,9 @@
       "reauth_failed": "Re-authentication failed.",
       "st_device_updated": "Dispositivo SmartThings atualizado. A integração está recarregando.",
       "st_not_configured": "O SmartThings não está configurado para esta TV.",
-      "st_device_missing": "Nenhum dispositivo SmartThings selecionado."
+      "st_device_missing": "Nenhum dispositivo SmartThings selecionado.",
+      "reconfigure_successful": "Configuração atualizada.",
+      "ip_control_pair_successful": "IP Control emparelhado com sucesso. O token de acesso foi armazenado."
     },
     "create_entry": {
       "default": "Successfully configured {name}"
@@ -109,6 +163,10 @@
           "show_channel_number": "Use as informações de número dos canais de TV SmartThings",
           "power_on_method": "Método usado para ligar a TV",
           "show_adv_opt": "Mostrar menu opções"
+        },
+        "data_description": {
+          "use_st_status_info": "Usar o estado liga/desliga lido do SmartThings junto com a detecção local. Isso decide se os dados consultados são usados, não se o SmartThings é chamado: para fazer menos chamadas à nuvem, ajuste os intervalos do SmartThings nas opções avançadas (0 com a TV ligada, 0 desligada) ou reconfigure a TV como somente local.",
+          "use_st_channel_info": "Usar o nome e o número do canal lidos do SmartThings. Isso decide se os dados consultados são usados, não se o SmartThings é chamado: para fazer menos chamadas à nuvem, ajuste os intervalos do SmartThings nas opções avançadas (0 com a TV ligada, 0 desligada) ou reconfigure a TV como somente local."
         }
       },
       "menu": {
@@ -120,7 +178,9 @@
           "sync_ent": "Synchronized Entities",
           "init": "Basic Options",
           "adv_opt": "Advanced Options",
-          "save_exit": "Save and Exit"
+          "save_exit": "Save and Exit",
+          "art_identify": "Identificação de obras de arte",
+          "art_folder_sync": "Sincronização de pasta"
         }
       },
       "source_list": {
@@ -163,19 +223,69 @@
           "dump_apps": "Despejar a lista de aplicativos no arquivo de log na inicialização (quando possível)",
           "toggle_art_mode": "Toggle Art Mode on Power",
           "st_poll_on_interval": "Intervalo SmartThings com TV ligada (s)",
+          "st_poll_off_interval": "Intervalo SmartThings com TV desligada (s)",
           "content_list_interval": "Intervalo de atualização da lista de obras (s)",
-          "ip_control_poll_interval": "Intervalo do IP Control (s)"
+          "ip_control_poll_interval": "Intervalo do IP Control (s)",
+          "art_exit_source": "Fonte ao sair do Art Mode",
+          "external_audio_entity": "Entidade de status da soundbar ou receiver externo",
+          "rest_app_list": "Aplicativos adicionais a detectar",
+          "rest_app_poll_interval": "Intervalo de atualização de aplicativos adicionais (s)",
+          "report_art_mode_as_off": "Relatar o reprodutor de mídia como desligado no Modo Arte",
+          "art_on_non_frame": "Arte Frame em uma TV que não é Frame"
+        },
+        "data_description": {
+          "art_exit_source": "Entrada ou app a exibir quando o Art Mode é desativado pelo Home Assistant (switch Art Mode ou art_set_artmode). Deixe vazio para manter o comportamento da TV: ela volta à última fonte, muitas vezes TV (Samsung TV Plus) em uma Frame. Não é aplicado ao sair do Art Mode pelo controle remoto. Precisa de uma fonte que a TV consiga alcançar: uma lista detectada automaticamente pelo SmartThings contém apenas chaves ST_, que recorrem à tecla WebSocket equivalente (ST_HDMI3 -> KEY_HDMI3) quando o SmartThings está indisponível. Alguns modelos ignoram as teclas HDMI numeradas; o log avisa se a TV não mudou de entrada.",
+          "external_audio_entity": "Opcional: use um reprodutor de mídia existente para obter o volume e o mudo reais enquanto a TV usa alto-falantes externos. Os controles da TV permanecem inalterados. Deixe vazio para usar as leituras da TV. Nenhuma sondagem adicional é adicionada. Selecione a soundbar ou o receiver reais, não um grupo nem outra entidade que espelha esta TV.",
+          "rest_app_list": "Mapeie nomes de exibição para IDs nativos de aplicativos Tizen para os que faltam na descoberta automática. Deixe vazio para desabilitar as verificações de status REST adicionais.",
+          "rest_app_poll_interval": "Aplicativos com uma leitura recente do rastreador normal não precisam de verificações extras. Os demais são atualizados a cada 30 segundos por padrão, com até 120 verificações agendadas por aplicativo por hora. Os resultados ficam em cache entre as atualizações; mudanças de fonte e eventos do Modo Arte podem atualizar antes. Uma lista de aplicativos vazia não adiciona requisições.",
+          "report_art_mode_as_off": "Opcional: relate a arte como desligada mantendo art_mode_status ligado. A visualização normal permanece ligada; o monitoramento de energia física e os controles do Modo Arte continuam. Desabilitado por padrão.",
+          "art_on_non_frame": "Opcional: habilite o Modo Arte para uma TV que se declara não Frame mas executa o aplicativo de arte, como o Micro RGB R95H de 2026. O canal do aplicativo de arte é consultado pela versão e as entidades do Modo Arte são criadas apenas quando ele responde. Mantenha a TV ligada na primeira vez. Desabilitado por padrão.",
+          "toggle_art_mode": "Somente TVs Frame. Quando a ação de alternar (toggle) do reprodutor de mídia é usada, alterna entre TV e Modo Arte em vez de desligar, como um toque curto no botão liga/desliga do controle da Frame: do Modo Arte volta para a TV, assistindo vai para o Modo Arte, e em espera liga a TV. Ligar, desligar e o interruptor Power não são afetados.",
+          "st_poll_off_interval": "Com que frequência o SmartThings é consultado enquanto a TV está desligada; para o Home Assistant isso inclui uma Frame exibindo arte. 0 = nunca: a ligação passa a ser detectada apenas localmente, então mantenha um valor acima de 0 se o WebSocket local da TV não estiver acessível e for o SmartThings que percebe a TV ligando. Caso contrário, 30–3600 s (padrão 300; valores abaixo de 30 contam como 30). Cada chamada conta no seu plano de API do SmartThings: a 30 s são cerca de 2.880 chamadas por dia por TV, a 300 s cerca de 288.",
+          "st_poll_on_interval": "Com que frequência o SmartThings é consultado enquanto a TV está ligada. 0 = apenas uma vez a cada vez que a TV liga: as listas e os valores de fonte, modo de imagem e modo de som são lidos nesse momento, e o comando de atualização (cerca de uma vez por minuto) é ignorado. Sair do modo Arte conta como ligar a TV. A ligação é detectada pelo WebSocket local da TV, então mantenha um valor acima de 0 se ele não estiver acessível. O que for alterado com o controle remoto ou outro app enquanto a TV está ligada (modo de imagem, modo de som, entrada) só aparece na próxima vez que ela ligar; liga/desliga, volume e entrada continuam vindo pelos canais locais. Caso contrário, 5–600 s (padrão 30; valores abaixo de 5 contam como 5). Cada chamada conta no seu plano de API do SmartThings: a 30 s, uma hora de TV custa cerca de 120 consultas de status mais cerca de 60 comandos de atualização."
         }
       },
       "save_exit": {
         "title": "Save Configuration"
+      },
+      "art_identify": {
+        "title": "Identificação de obras de arte",
+        "description": "Identifica a obra de arte exibida na TV Frame por meio de busca reversa de imagens (Google Vision) confirmada por um LLM. Todos os campos são opcionais exceto a opção; deixe uma chave em branco para manter a salva anteriormente.",
+        "data": {
+          "art_identify_enable": "Habilitar a identificação de obras de arte",
+          "art_vision_api_key": "Chave de API do Google Cloud Vision",
+          "art_llm_provider": "Provedor de LLM",
+          "art_llm_api_key": "Chave de API do LLM (Anthropic, OpenAI ou Gemini)",
+          "art_llm_model": "Modelo de LLM (em branco = padrão do provedor)",
+          "art_identify_personal": "Também identificar fotos pessoais (geralmente desligado)"
+        }
+      },
+      "art_folder_sync": {
+        "title": "Sincronização de pasta",
+        "description": "Mantém uma pasta de imagens espelhada em Minhas fotos. Enquanto a TV está no modo Arte, a pasta é verificada a cada poucos minutos: imagens novas ou alteradas são enviadas e obras cujo arquivo saiu da pasta são excluídas. O Home Assistant lembra o que enviou, então uma pasta somente leitura (NAS, montagem de mídia) funciona. Uma pasta vazia ou ilegível (compartilhamento não montado) nunca exclui nada.",
+        "data": {
+          "art_folder_sync": "Ativar a sincronização de pasta",
+          "art_folder_path": "Pasta (caminho absoluto, ex. /media/Frame)",
+          "art_folder_matte": "Moldura das imagens enviadas (none = nenhuma)",
+          "art_folder_delete": "O que excluir de Minhas fotos",
+          "art_folder_slideshow": "Manter a apresentação da TV em Minhas fotos",
+          "art_folder_shuffle": "Apresentação aleatória",
+          "art_folder_interval": "Verificar a pasta a cada"
+        },
+        "data_description": {
+          "art_folder_delete": "Somente imagens sincronizadas: as enviadas de outra forma ficam. Tudo: Minhas fotos mostra exatamente a pasta, e as fotos enviadas pelo celular são excluídas.",
+          "art_folder_slideshow": "A TV alterna as imagens sozinha. Manter = não mexer na configuração da apresentação."
+        }
       }
     },
     "error": {
       "invalid_tv_list": "Invalid list format. Please use valid JSON format.",
       "ip_control_no_host": "Nenhum endereço de host está configurado para esta TV.",
       "ip_control_pair_failed": "Falha no emparelhamento. Verifique se a TV está ligada e em visualização normal (não no modo Arte) e se o IP Remote está ativado, depois tente novamente.",
-      "ip_control_unreachable": "Não foi possível acessar a TV na porta 1516: nada está escutando nela. Portanto, nem o estado da TV nem a configuração IP Remote são a causa. É provável que este modelo não seja compatível com o IP Control. Apenas as entidades de luz de fundo, tom de cor, calibração de imagem e reinicialização dependem dele."
+      "ip_control_unreachable": "Não foi possível acessar a TV na porta 1516: nada está escutando nela. Portanto, nem o estado da TV nem a configuração IP Remote são a causa. É provável que este modelo não seja compatível com o IP Control. Apenas as entidades de luz de fundo, tom de cor, calibração de imagem e reinicialização dependem dele.",
+      "invalid_rest_app_list": "Insira nomes de exibição e IDs de aplicativo nativos únicos usando letras, dígitos, pontos, sublinhados ou hifens.",
+      "folder_required": "Informe a pasta a sincronizar.",
+      "folder_not_found": "O Home Assistant não encontra essa pasta."
     }
   },
   "application_credentials": {
@@ -190,12 +300,319 @@
     "oauth_auth_failed": {
       "title": "Falha na autenticação do SmartThings para {device_name}",
       "description": "O Home Assistant não conseguiu atualizar o token de acesso do SmartThings para **{device_name}**. O token de atualização não é mais válido — isso pode acontecer quando o token é revogado, expira ou é alternado pelo SmartThings.\n\nOs recursos baseados no SmartThings (estado de energia, modo de imagem, seleção de fonte) não funcionarão até você reconectar.\n\nPara corrigir, vá em **Configurações → Dispositivos e serviços → Samsung TV Smart**, selecione a entrada afetada, escolha **Reconfigurar** e entre novamente com a Samsung."
+    },
+    "legacy_art_camera": {
+      "title": "Câmera na antiga imagem Frame Art de {device_name}",
+      "description": "Estas câmeras ainda apontam para o antigo local da obra atual em `www`, que não é mais usado: **{cameras}**.\n\nDesde a 9.6.0 as imagens Frame Art não ficam mais em `www`, onde o Home Assistant as servia a qualquer pessoa sem login. Para manter uma câmera da obra atual:\n\n- use a câmera **Obra atual** que {device_name} agora oferece e exclua a antiga; ou\n- em uma câmera Local File, altere o caminho para `{new_path}`.\n\nUma Generic Camera não pode simplesmente apontar para outro lugar (o novo endereço tem um token que muda a cada reinício): use a câmera **Obra atual**.\n\nEste reparo desaparece quando nenhuma câmera aponta mais para o antigo local (verificado quando a integração inicia)."
+    },
+    "legacy_art_folder_watcher": {
+      "title": "Folder Watcher na antiga pasta Frame Art",
+      "description": "Estas entradas do Folder Watcher ainda vigiam a antiga pasta Frame Art em `www`, que não é mais usada: **{watchers}**.\n\nDesde a 9.6.0 as imagens Frame Art não ficam mais em `www`, onde o Home Assistant as servia a qualquer pessoa sem login. A pasta de um Folder Watcher não pode ser alterada depois de criado, então:\n\n- se ele só atualizava uma galeria quando chegavam miniaturas, **exclua-o**: os sensores de pasta da integração (`…_personal`, `…_store`, `…_other`) seguem a nova pasta sozinhos;\n- se uma automação precisa dele, exclua-o e adicione-o novamente na nova pasta, dentro de `{new_root}`. Adicione antes `{new_root}` a `allowlist_external_dirs` no `configuration.yaml`, ou o Folder Watcher recusará a pasta.\n\nNão recrie a antiga pasta `www/frame_art` nem a ligue à nova: suas fotos voltariam a poder ser baixadas sem login.\n\nEste reparo desaparece quando nenhum Folder Watcher vigia mais a antiga pasta (verificado quando a integração inicia)."
     }
   },
   "entity": {
     "button": {
       "reboot": {
         "name": "Reiniciar a TV"
+      },
+      "art_brightness_reset": {
+        "name": "Restauração de Brilho"
+      }
+    },
+    "select": {
+      "matte_type": {
+        "name": "Tapete",
+        "state": {
+          "none": "Nenhum Fosco Selecionado",
+          "modernthin": "Fosco Moderno – Leve",
+          "modern": "Fosco Moderno",
+          "modernwide": "Fosco Moderno – Amplo",
+          "flexible": "Fosco Moderno – Automático",
+          "shadowbox": "Fosco Sombreado",
+          "panoramic": "Fosco Panorâmico",
+          "triptych": "Fosco Tríptico",
+          "mix": "Fosco Misto",
+          "squares": "Fosco Quadrados"
+        }
+      },
+      "matte_color": {
+        "name": "Cor fosca",
+        "state": {
+          "black": "Preto",
+          "neutral": "Neutro",
+          "antique": "Antigo",
+          "warm": "Aquecido",
+          "polar": "Polar",
+          "sand": "Areia",
+          "seafoam": "Ardósia",
+          "sage": "Sálvia",
+          "burgandy": "Bordô",
+          "navy": "Azul-marinho",
+          "apricot": "Damasco",
+          "byzantine": "Bizantino",
+          "lavender": "Lavanda",
+          "redorange": "Laranja",
+          "skyblue": "Céu Azul",
+          "turquoise": "Turquesa"
+        }
+      },
+      "art_motion_timer": {
+        "name": "Temporizador de movimento",
+        "state": {
+          "5": "5 minutos",
+          "15": "15 minutos",
+          "30": "30 minutos",
+          "60": "1 hora",
+          "120": "2 horas",
+          "180": "3 horas",
+          "240": "4 horas",
+          "off": "Desligado",
+          "always": "Sempre"
+        }
+      },
+      "picture_mode": {
+        "name": "Modo de imagem",
+        "state": {
+          "dynamic": "Dinâmico",
+          "standard": "Padrão",
+          "natural": "Natural",
+          "movie": "Filme",
+          "filmmaker_mode": "FILMMAKER MODE",
+          "eco": "Eco",
+          "intelligent": "Otimização IA",
+          "ai_customization": "Personalização IA"
+        }
+      },
+      "qs_sound_mode": {
+        "name": "Modo de som"
+      },
+      "qs_ai_mode": {
+        "name": "Modo IA"
+      },
+      "qs_energy_saving_solution": {
+        "name": "Solução de economia de energia"
+      },
+      "qs_sleep_timer": {
+        "name": "Timer de desligamento"
+      },
+      "qs_game_mode": {
+        "name": "Modo Jogo"
+      },
+      "qs_picture_clarity": {
+        "name": "Clareza de imagem"
+      },
+      "qs_contrast_enhancer": {
+        "name": "Otimizador de contraste"
+      },
+      "qs_color_tone": {
+        "name": "Tom de cor"
+      },
+      "qs_color_space": {
+        "name": "Espaço de cor"
+      },
+      "qs_digital_audio_format": {
+        "name": "Formato de saída de áudio digital"
+      },
+      "source": {
+        "name": "Fonte"
+      },
+      "ip_auto_motion_plus": {
+        "name": "Auto Motion Plus",
+        "state": {
+          "off": "Desligado",
+          "auto": "Automático",
+          "custom": "Personalizado"
+        }
+      },
+      "ip_apply_picture_settings": {
+        "name": "Aplicar configurações de imagem",
+        "state": {
+          "current_source": "Fonte atual",
+          "all_sources": "Todas as fontes"
+        }
+      },
+      "ip_peak_brightness": {
+        "name": "Brilho de pico",
+        "state": {
+          "off": "Desligado",
+          "medium": "Médio",
+          "high": "Alto"
+        }
+      },
+      "ip_contrast_enhancer": {
+        "name": "Otimizador de contraste (IP Control)",
+        "state": {
+          "off": "Desligado",
+          "low": "Baixo",
+          "high": "Alto"
+        }
+      },
+      "ip_hdr_tone_mapping": {
+        "name": "Mapeamento de tons HDR",
+        "state": {
+          "active": "Ativo",
+          "static": "Estático"
+        }
+      },
+      "ip_color_tone": {
+        "name": "Tom de cor (IP Control)"
+      },
+      "speaker_select": {
+        "name": "Seleção de alto-falante"
+      },
+      "art_motion_sensitivity": {
+        "name": "Sensibilidade ao movimento"
+      },
+      "art_brightness_sensor": {
+        "name": "Sensor de brilho"
+      },
+      "st_picture_mode": {
+        "name": "Modo de imagem"
+      }
+    },
+    "switch": {
+      "art_mode": {
+        "name": "Modo Arte"
+      },
+      "power": {
+        "name": "Energia"
+      },
+      "ip_auto_hdr_remastering": {
+        "name": "Remasterização HDR automática"
+      },
+      "ip_brightness_optimization": {
+        "name": "Otimização de brilho"
+      },
+      "ip_motion_lighting": {
+        "name": "Iluminação por movimento"
+      },
+      "ip_auto_power_saving": {
+        "name": "Economia de energia automática"
+      },
+      "ip_energy_saving_solution": {
+        "name": "Solução de economia de energia (IP Control)"
+      }
+    },
+    "sensor": {
+      "art_orientation": {
+        "name": "Orientação Art",
+        "state": {
+          "landscape": "Paisagem",
+          "portrait": "Retrato"
+        }
+      },
+      "illuminance": {
+        "name": "Iluminância"
+      },
+      "brightness_intensity": {
+        "name": "Intensidade de brilho"
+      },
+      "ip_input_source": {
+        "name": "Fonte de entrada"
+      },
+      "ip_picture_mode": {
+        "name": "Modo de imagem"
+      },
+      "ip_sound_mode": {
+        "name": "Modo de som"
+      },
+      "ip_picture_size": {
+        "name": "Tamanho da imagem"
+      },
+      "ip_mute": {
+        "name": "Mudo"
+      },
+      "ip_volume": {
+        "name": "Volume"
+      },
+      "art_metadata": {
+        "name": "Metadados da arte"
+      },
+      "art_folder_personal": {
+        "name": "Fotos pessoais"
+      },
+      "art_folder_store": {
+        "name": "Art Store"
+      },
+      "art_folder_other": {
+        "name": "Outras artes"
+      },
+      "frame_art": {
+        "name": "Arte Frame"
+      },
+      "st_power": {
+        "name": "Potência"
+      },
+      "st_energy": {
+        "name": "Energia"
+      },
+      "st_energy_difference": {
+        "name": "Diferença de energia"
+      },
+      "st_power_energy": {
+        "name": "Energia de potência"
+      },
+      "st_energy_saved": {
+        "name": "Energia economizada"
+      }
+    },
+    "number": {
+      "ip_gamma_bt1886": {
+        "name": "Gama (BT.1886)"
+      },
+      "ip_backlight": {
+        "name": "Luz de fundo"
+      },
+      "ip_contrast": {
+        "name": "Contraste"
+      },
+      "ip_brightness": {
+        "name": "Brilho"
+      },
+      "ip_sharpness": {
+        "name": "Nitidez"
+      },
+      "ip_color": {
+        "name": "Cor"
+      },
+      "ip_tint": {
+        "name": "Matiz"
+      },
+      "art_brightness": {
+        "name": "Brilho do Modo Arte"
+      },
+      "art_color_temperature": {
+        "name": "Temperatura de cor do Modo Arte"
+      }
+    },
+    "camera": {
+      "art_current": {
+        "name": "Obra atual"
+      }
+    }
+  },
+  "services": {
+    "art_folder_sync": {
+      "name": "Sincronizar pasta de arte",
+      "description": "Executa agora uma sincronização (ela precisa estar ativada nas opções). Retorna o que foi enviado e excluído (use uma variável de resposta)."
+    }
+  },
+  "selector": {
+    "art_folder_delete": {
+      "options": {
+        "synced": "Somente imagens enviadas pela sincronização",
+        "all": "Tudo em Minhas fotos que não está na pasta"
+      }
+    },
+    "art_folder_slideshow": {
+      "options": {
+        "keep": "Manter (não alterar)",
+        "3min": "3 minutos",
+        "15min": "15 minutos",
+        "1h": "1 hora",
+        "12h": "12 horas",
+        "1d": "1 dia",
+        "7d": "7 dias"
       }
     }
   }

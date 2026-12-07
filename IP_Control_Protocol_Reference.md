@@ -114,7 +114,7 @@ when calling each method with only the `AccessToken` (no extra params):
 | Method | Frame 2024 status | Setter param (when applicable) | Read returns | Notes |
 |---|---|---|---|---|
 | `createAccessToken` | ✅ (no token needed) | — | `AccessToken` | Pairing. Requires on-screen prompt; TV must be ON and NOT in Art Mode. |
-| `getTVStates` | ✅ | — | `speakerSelect, volume, mute, pictureSize, pictureMode, soundMode, inputSource` | **7 fields, NOT the 10 py-samsungtv suggests.** No `power`, no `artMode`, no `atvDtv/airCable/channelNum` on Frame 2024. |
+| `getTVStates` | ✅ | — | `speakerSelect, volume, mute, pictureSize, pictureMode, soundMode, inputSource` | **7 fields, NOT the 10 py-samsungtv suggests.** No `power`, no `artMode`, no `atvDtv/airCable/channelNum` on Frame 2024. **`pictureMode` can be stale on a Frame 2025** (QE43LS03FAUXXH, #447): after an app closed and the TV went back to art it stayed on `Gen_327705` for almost an hour, with `artModeControl` at `artModeOn` and art on the panel. `pictureModeControl` settles it: with art on the panel it answers `-32601` (or `Ambient`, seen for 2.5 minutes after a wake from standby into art), and on the real home screen or in an app it answers the same `Gen_<n>` id as this snapshot. **`pictureMode` carries the HDR signal** (`StandardHDR`, `FilmmakerModeHDR` while HDR content plays), with two quirks measured on a **2020 Q95T** (QE65Q95TATXXC, #451): right after a picture-mode change it first reports the SDR variant, then the HDR one 3–5 s later; and when the content goes back from HDR to SDR it keeps the `…HDR` value until a picture-mode command arrives. Re-sending the mode already set is enough, with no visible change. |
 | `getVideoStates` | ✅ | — | `contrast, sharpness, brightness, color, tint` | **5 fields only.** Volume/pictureSize/soundMode/speakerSelect are in `getTVStates`, not here. |
 | `powerControl` | ✅ getter/setter | `power` ∈ `powerOn` / `powerOff` / `reboot` | `power` | Read returns `powerOn` in Art Mode (Art Mode = physically on). Read-and-set via the same method. |
 | `artModeControl` | ✅ getter/setter | `artMode` ∈ `artModeOn` / `artModeOff` | `artMode` | Case-sensitive: only `artModeControl` (capital M) works. `artmodeControl` / `ArtModeControl` → `-32601`. **Authoritative read-source for Art Mode state.** |
@@ -125,7 +125,7 @@ when calling each method with only the `AccessToken` (no extra params):
 | `channelUpDnControl` | ⚠️ needs param | `control` ∈ `channelUp` / `channelDn` | `control` | Relative channel. |
 | `directVolumeControl` | ✅ | `volume` (0–100) | `volume` | Absolute volume. **Measured working on two Frame generations.** A 2023 QE32LS03CBUXXN (`23_KSUE_FTV_T09`, fw `T-KSU2ECDEUC-0090-2230.0`) answered the getter with `{"volume": 11}` in normal viewing, matching its volume sensor; the 2025 QN55LS03FAFXZA decompile declares `volume` int `0..100` and live-accepted the full range; a 2013 UE27F6000 accepted 50/60/80/100 ([#238](https://github.com/TheFab21/ha-samsungtv-smart/pull/238)). The earlier "not implemented on Frame 2024" entry was a `-32601` whose **display mode was not recorded**, and this method sits in the none-ambient dispatch map, which answers `-32601` while art/ambient is on screen — so treat `-32601` here as a mode, not a model. Whether a 2024 panel genuinely differs is still unmeasured. |
 | `inputSourceControl` | ❌ | `inputSource` | — | **Not implemented on Frame 2024.** Read-only via `getTVStates.inputSource`. To set input on a Frame: WebSocket `KEY_HDMIx` or SmartThings. |
-| `pictureModeControl` | ❌ | `pictureMode` | — | Read-only via `getTVStates.pictureMode` on Frame 2024. |
+| `pictureModeControl` | ✅ getter/setter (normal viewing) | `pictureMode` | `pictureMode` | **Takes OCF names, not menu labels** — the SmartThings mode ids without `mode` (`modeFilmmakerMode` ↔ `FilmmakerMode`), the same in every menu language. Measured identically on a Frame 2024 (QE55LS03D) and a 2026 QD-OLED (TQ65S95HFTXXC, Tizen 10): `Dynamic`, `Standard`, `Movie`, `FilmmakerMode`, `Eco` accepted and echoed; `Natural`, `Entertainment`, `Relax`, `Intelligent`, `CAL-DAY`, `CAL-NIGHT`, `Filmmaker`, `FILMMAKER MODE` refused with `-32002` (not offered / unknown name). The getter reports HDR variants (`StandardHDR`) while HDR content plays. The method is in the **none-ambient** dispatch map: it answers `-32601` while art/ambient is on screen, which is where the earlier "not implemented on Frame 2024" reading came from. The EU Frame 2025 tvcontrol library predefines `Entertainment`, `Dynamic`, `Natural`, `Relax`, `Movie`, `FilmmakerMode`, `Eco`, `Intelligent`, `CAL-DAY`, `CAL-NIGHT` plus `…HDR` / `…PC` variants; there is no local method listing the modes a TV offers (only SmartThings exposes that list). **With AI Mode on (Frame Pro, `26_RSM_FTV`, `T-RSMHDEUC-0100-1078.6`, #352) the TV offers exactly two modes and this method reports both:** `Intelligent` is the menu's **AI Optimised** — accepted here and held across reads, unlike on the Frame 2024 and the 2026 S95H, which have no AI Mode and answer `-32002`. **AI Customisation has no OCF name**: the getter reports a generated `Gen_<n>` id that follows what is on screen rather than the app — `Gen_589828` (0x9_0004) on SDR video in three different apps alike, `Gen_589829` (0x9_0005) on 4K HDR, `Gen_327705` (0x5_0019) on the home screen and between two apps, `Gen_589826` (0x9_0002) once, unexplained. A set is accepted **only for the id the TV is reporting at that moment**; another `Gen_<n>`, for a screen that is not up, answers `-32002`, and so does any set attempted from the home screen, where the TV's own menu refuses one too. So there is no value that switches a TV *into* AI Customisation. Changing a setting inside AI Customisation does not change the id. The AI Mode switch itself is not reachable through this method. |
 | `pictureSizeControl` | ❌ | `pictureSize` | — | Read-only via `getTVStates.pictureSize`. |
 | `soundModeControl` | ❌ | `soundMode` | — | Read-only via `getTVStates.soundMode`. |
 | `speakerSelectControl` | ✅ | `speakerSelect` | `speakerSelect` | **Writable** (earlier "read-only" was wrong). Get with no params → capitalized value (`Internal`/`External`), unlike lowercase `getTVStates.speakerSelect`. Set accepts `Internal`, `AudioOut/Optical`; bare `External` is rejected — use `externalSpeakerControl`. |
@@ -144,6 +144,10 @@ model generation:
 | `backlightControl` | `backlight`: int (0–50) | `backlight` | Panel backlight. `-32003` on the 2018 set of #206. |
 | `colorToneControl` | `colorTone` | `colorTone` | White balance preset. `-32003` on the same TV. |
 | `getDeviceInformation` | — | `modelID`, `FWVersion` | Read once after pairing to gate model-dependent features. `-32003` on the same TV, so those installs keep their last known model/firmware. |
+| `energySavingSolutionControl` | `energySavingSolution` ∈ `Off` / `On` | `energySavingSolution` | The quick-settings **Energy Saving Solution** tile. On a 2026 S95H (TQ65S95HFTXXC) both values are accepted and echoed; `Low`/`Medium`/`High`/`Auto` answer `-32002`, as they did on the 2025 Frame (which accepted `Off`). While `On` the TV caps the backlight and `backlightControl` writes answer `-32002`; `Off` restores the previous backlight on its own. Separate from `brightnessOptimizationControl`, which read `Off` while this one was `On`. See `notes/TQ65S95HFTXXC/IPCONTROL_LIVE.md`. |
+| `peakBrightnessControl` | `peakBrightness` ∈ `Off` / `Medium` / `High` | `peakBrightness` | The TV menu's three values, all accepted and echoed on the S95H; `Low` answers `-32002`. The 2025 Frame answered `-32002` to the getter, so this one is model dependent and the select is unavailable there. |
+| `contrastEnhancerControl` | `contrastEnhancer` ∈ `Off` / `Low` / `High` | `contrastEnhancer` | Accepted on both the 2025 Frame and the S95H; `Medium` answers `-32002`. |
+| `HDRToneMappingControl` | `HDRToneMapping` ∈ `Active` / `Static` | `HDRToneMapping` | The TV menu's two values, accepted, echoed and read back on a 2026 S99H with HDR content playing; `Off` / `On` / `Dynamic` answer `-32002`. The setter also takes `0` (Static) and `1` (Active) and echoes the digit, while the getter still reports the word. The 2025 Frame's getter reported `0` while refusing every write, so the select shows unknown there. See `notes/QE65S99HATXXU/IPCONTROL_LIVE.md`. |
 
 ---
 
@@ -293,6 +297,11 @@ So a lookup table keyed on the four canonical ids is not sufficient. The
 remote-key fallback resolves the *display name* by stem (`dynam` → `KEY_DYNAMIC`)
 precisely for cases like this, and it is what worked here.
 
+`Entertainment` is one of the firmware's predefined OCF values, so this is not a
+SmartThings quirk: it is the TV's own name for that mode. For `pictureModeControl`
+the integration therefore strips the `mode` prefix (`modeEntertainment` →
+`Entertainment`) rather than mapping the id to a "canonical" one.
+
 ### RemoteKey values (`remoteKeyControl`)
 
 `power`, `cursorUp`, `cursorDn`, `cursorLeft`, `cursorRight`, `menu`, `firstScreen`,
@@ -328,6 +337,8 @@ Several methods map directly onto current pain points:
   SmartThings.
 - Set picture mode / picture size / sound mode / speaker / picture levels — all
   `-32601`. Read-only via `getTVStates`/`getVideoStates`. Use SmartThings for setting.
+  **Picture mode is the exception**: `pictureModeControl` sets it in normal viewing
+  (see its row) — the earlier `-32601` was read while art was on screen.
 - ~~Set absolute volume (`directVolumeControl` → not found).~~ **Retracted**: the
   2025 Frame firmware declares and accepts `0..100`, and the original `-32601`
   has no recorded display mode. See the `directVolumeControl` row above.

@@ -23,7 +23,8 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
@@ -33,8 +34,14 @@ from .api.ipcontrol import (
     SamsungIPControl,
     SamsungIPControlAuthError,
     SamsungIPControlError,
+    async_power_off_confirmed,
+    priority_requests,
 )
-from .art_mode_guard import ArtModeWriteSuppressed, guard_for
+from .art_mode_guard import (
+    ArtModeWriteSuppressed,
+    guard_for,
+    settle_after_source_switch,
+)
 from .const import (
     AUTH_METHOD_OAUTH,
     CONF_ART_PORT,
@@ -46,11 +53,15 @@ from .const import (
     CONF_WS_NAME,
     DATA_ART_API,
     DATA_CFG,
+    DATA_IP_ART_UNRELIABLE,
     DEFAULT_PORT,
     DOMAIN,
+    SIGNAL_ART_EXITED,
+    SIGNAL_WAKE_NUDGE,
     WS_PREFIX,
     ip_control_port,
 )
+from .ip_settings import IP_SWITCHES, IPSettingEntity, ip_control_active
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +85,11 @@ ART_MODE_PANEL_READ_BACK_WINDOW = 3.0
 # +6.7 s while getTVStates still did not report "Ambient" 11 s later (#273
 # follow-up); this decides, in the log, whether that was lag or a real conflict.
 ART_MODE_PANEL_CONFLICT_WINDOW = 20.0
+# How long the pre-write panel check may take before the write goes ahead
+# without it (seconds). It shares one serialized channel with every IP Control
+# poller, so on a busy host it can take far longer than its own 5 s command
+# timeout; the write it is meant to protect gets only 10 s in total.
+PANEL_CHECK_TIMEOUT = 3.0
 
 
 class _DeviceLoggerAdapter(logging.LoggerAdapter):
@@ -152,6 +168,15 @@ async def async_setup_entry(
         "yes" if (api_key and device_id) else "no — WebSocket fallback",
     )
 
+    # IP Control expert Off/On settings (disabled by default; see ip_settings.py).
+    if ip_control_active(entry):
+        entities.extend(
+            SamsungTVIPSettingSwitch(
+                hass, entry, host, device_name, device_unique_id, setting
+            )
+            for setting in IP_SWITCHES
+        )
+
     # Reuse the shared Art API instance if present (created in __init__.py),
     # otherwise create a fallback one. Either way, decide whether to create the
     # Art Mode switch from the actual Frame-TV support check below — NOT from
@@ -206,12 +231,19 @@ async def async_setup_entry(
         async_add_entities(entities)
 
 
+# Seconds of "answers but reads as off" after which the ready-wait asks the
+# media player for another wake. Twice at most in a 20 s wait: a set still
+# booting reads as on well before the first, and a wake costs a magic packet,
+# a SmartThings command or an IP Control call, never a KEY_POWER toggle.
+WAKE_NUDGE_AFTER = (3, 10)
+
+
 class FrameArtModeSwitch(SwitchEntity):
     """Switch to control Samsung Frame TV Art Mode."""
 
     _attr_device_class = SwitchDeviceClass.SWITCH
     _attr_has_entity_name = True
-    _attr_name = "Art Mode"
+    _attr_translation_key = "art_mode"
     _attr_icon = "mdi:palette"
 
     def __init__(
@@ -323,7 +355,28 @@ class FrameArtModeSwitch(SwitchEntity):
         # wedge) and of the WebSocket art channel (which can go stale). If the
         # panel already shows what was asked for, the request is satisfied and
         # writing again is exactly the loop we are guarding against.
-        panel = await self._panel_shows_art()
+        #
+        # Bounded separately from the caller's per-attempt timeout, because it
+        # is a guard against a redundant write and not the write itself. A TV
+        # woken from outside Home Assistant answers IP Control again while
+        # every poller rushes it at once, and this read waits its turn behind
+        # them: on a 2022 Frame woken by an IR blaster (#319) it consumed all
+        # 10 s of each of the three attempts, so the write was never issued and
+        # Art Mode simply did not come on. Not being able to read the panel is
+        # already a case the code below handles — it means "unknown", which
+        # writes — so time out into that rather than into losing the write.
+        try:
+            async with asyncio.timeout(PANEL_CHECK_TIMEOUT):
+                panel = await self._panel_shows_art()
+        except asyncio.TimeoutError:
+            self._log.debug(
+                "Art Mode %s for %s: the panel check did not answer within %ss "
+                "(IP Control busy); treating the panel as unknown and writing",
+                "ON" if turn_on else "OFF",
+                self._device_name,
+                PANEL_CHECK_TIMEOUT,
+            )
+            panel = None
         if panel is turn_on:
             if guard.pending(turn_on) is not None:
                 # An earlier write of this intent could not be read back in
@@ -596,9 +649,20 @@ class FrameArtModeSwitch(SwitchEntity):
             await asyncio.sleep(0.25)
 
     async def _panel_shows_art(self) -> bool | None:
-        """getTVStates.pictureMode == "Ambient", or None when unreadable."""
+        """getTVStates.pictureMode == "Ambient", or None when unreadable.
+
+        None as well once this TV's IP Control Art Mode reading has been set
+        aside (#466): its getTVStates does not show art, so writes are
+        confirmed by the TV's broadcast instead.
+        """
         client = self._get_ip_control()
         if client is None:
+            return None
+        if (
+            self._hass.data.get(DOMAIN, {})
+            .get(self._entry.entry_id, {})
+            .get(DATA_IP_ART_UNRELIABLE)
+        ):
             return None
         try:
             return await client.async_panel_shows_art()
@@ -702,21 +766,69 @@ class FrameArtModeSwitch(SwitchEntity):
             return False
 
     async def _wait_for_tv_ready(self, max_wait: int = 15) -> bool:
-        """Wait for TV to be ready after turning on."""
+        """Wait until the TV passes the art support check AND reads as on.
+
+        The support check alone proves nothing. A Frame in standby answers on
+        port 8001 (REST and ``ms.channel.ready`` alike), so probing it
+        reported the TV ready one second after a power-on it had ignored
+        (#319: "TV ready after 1 seconds" logged against an unbroken run of
+        ``PowerState='standby'``, after which the art write went nowhere and
+        the panel stayed dark). The whole point of this wait is to tell a TV
+        that is cold-booting from one that never answered the power-on, so the
+        power state has to agree before it is over.
+        """
         self._log.debug("Waiting for TV to be ready (max %ds)...", max_wait)
 
+        # Seconds the TV has passed the support check while still reading as
+        # off, i.e. answering on the network with its panel dark.
+        answered_off = 0
         for i in range(max_wait):
             await asyncio.sleep(1)
 
-            # Try to connect to Art API
+            # supported() is the art support check, not a connection to the art
+            # channel: a REST GET on port 8001 for a Frame (answered in standby
+            # too), and no request at all for a set the art-app probe already
+            # confirmed (Frame Art on a non-Frame TV keeps that for the session).
+            art_ready = False
             try:
                 async with asyncio.timeout(3):
-                    is_supported = await self._art_api.supported()
-                    if is_supported:
-                        self._log.debug("TV ready after %d seconds", i + 1)
-                        return True
+                    art_ready = bool(await self._art_api.supported())
             except Exception:
                 pass
+
+            if art_ready:
+                # _is_tv_on counts a Frame displaying art as on, so waking
+                # straight into Art Mode is not mistaken for still asleep.
+                if await self._is_tv_on():
+                    self._log.debug("TV ready after %d seconds", i + 1)
+                    return True
+                # The wording names what was checked. It used to say "the art
+                # channel answers", which was never asked here: it sent a #319
+                # diagnosis looking at the art channel when the log showed the
+                # TV half-awake, answering REST as PowerState=standby.
+                self._log.debug(
+                    "TV not ready yet, waiting... (%d/%d: the Frame support "
+                    "check passes, as it does in standby, but the TV still "
+                    "reads as off)",
+                    i + 1,
+                    max_wait,
+                )
+                answered_off += 1
+                if answered_off in WAKE_NUDGE_AFTER:
+                    # The power-on's KEY_POWER went out while the TV could not
+                    # hear it, and a magic packet can wake the network alone
+                    # (#319). Now that the TV answers, have the media player
+                    # send its configured wake again; it never sends KEY_POWER.
+                    self._log.debug(
+                        "TV %s answers but stays off after %ds; asking for "
+                        "another wake",
+                        self._device_name,
+                        answered_off,
+                    )
+                    async_dispatcher_send(
+                        self._hass, f"{SIGNAL_WAKE_NUDGE}_{self._entry.entry_id}"
+                    )
+                continue
 
             self._log.debug("TV not ready yet, waiting... (%d/%d)", i + 1, max_wait)
 
@@ -794,7 +906,20 @@ class FrameArtModeSwitch(SwitchEntity):
                 # Defer instead of hammering: re-apply once the media_player
                 # reports the TV reachable again (handled in the state listener).
                 self._pending_art_on = True
-                self._set_optimistic(False)
+                # Show it off — the panel is dark — but do NOT arm the
+                # optimistic hold. That hold exists to protect an explicit
+                # toggle from a reading that still lags behind it; here the
+                # toggle was ON, and holding False would suppress the very
+                # answer we are waiting for. On a 2022 Frame woken out of band
+                # by an IR blaster (#319) it did exactly that: the wake failed
+                # at 12:39:11, the TV came up in Art Mode 9 s later and every
+                # source said so — IP Control True, art_mode_status on, media
+                # title "Art Mode" — and all of them were refused as stale
+                # ("holding optimistic False") until the 45 s window ran out.
+                # _pending_art_on already records the deferral; the switch does
+                # not need to blind itself as well.
+                self._attr_is_on = False
+                self._optimistic_value = None
                 self._available = True
                 self.async_write_ha_state()
                 return
@@ -815,6 +940,16 @@ class FrameArtModeSwitch(SwitchEntity):
         max_retries = 5 if tv_was_off else 3
         retry_delay = 3 if tv_was_off else 2
 
+        # An input switch we just sent is still being negotiated over HDMI-CEC;
+        # an art-mode write landing in that window is what wedges some Frames.
+        # Waited here rather than inside the attempt loop, whose 10 s budget is
+        # for the write itself.
+        await settle_after_source_switch(
+            guard_for(self._hass.data[DOMAIN][self._entry.entry_id]),
+            self._log,
+            "Art Mode ON",
+        )
+
         since = self._art_api.art_mode_broadcast_count
         for attempt in range(max_retries):
             try:
@@ -825,9 +960,13 @@ class FrameArtModeSwitch(SwitchEntity):
                         max_retries,
                         self._device_name,
                     )
-                    result = await self._set_artmode(
-                        True, after_power_on=tv_was_off, since=since
-                    )
+                    # The user is waiting on this one: its IP Control calls
+                    # overtake the background polls instead of queueing behind
+                    # them (#319).
+                    with priority_requests():
+                        result = await self._set_artmode(
+                            True, after_power_on=tv_was_off, since=since
+                        )
                     if result:
                         # Set state immediately for responsive UI and hold it
                         # against the lagging media_player reading.
@@ -869,6 +1008,24 @@ class FrameArtModeSwitch(SwitchEntity):
                                 if guard.pending(True) is not None
                                 else await self._art_api.get_artmode()
                             )
+                            # On a TV that is not awake, this answer is the
+                            # STORED art flag — what the Frame will show when
+                            # it wakes, not what is on screen. Taking it as
+                            # success reported Art Mode ON for a dark panel and
+                            # abandoned the remaining attempts (#319: 'on'
+                            # returned at 19:45:21 while every other live
+                            # signal said otherwise — REST PowerState
+                            # 'standby' for 55 s either side of it, and IP
+                            # Control reading artModeControl=False every 5 s).
+                            if actual == "on" and not await self._is_tv_on():
+                                self._log.debug(
+                                    "Art Mode get_artmode says 'on' for %s but"
+                                    " the TV does not read as awake — that is"
+                                    " its stored flag, not the panel; not"
+                                    " taking it as applied",
+                                    self._device_name,
+                                )
+                                actual = None
                             if actual == "on":
                                 self._log.info(
                                     "Art Mode is already ON for %s"
@@ -933,6 +1090,13 @@ class FrameArtModeSwitch(SwitchEntity):
         max_retries = 3
         retry_delay = 2
 
+        # Same CEC settle as the ON path: either direction collides.
+        await settle_after_source_switch(
+            guard_for(self._hass.data[DOMAIN][self._entry.entry_id]),
+            self._log,
+            "Art Mode OFF",
+        )
+
         since = self._art_api.art_mode_broadcast_count
         for attempt in range(max_retries):
             try:
@@ -943,7 +1107,8 @@ class FrameArtModeSwitch(SwitchEntity):
                         max_retries,
                         self._device_name,
                     )
-                    result = await self._set_artmode(False, since=since)
+                    with priority_requests():
+                        result = await self._set_artmode(False, since=since)
                     if result:
                         # Set state immediately for responsive UI and hold it
                         # against the lagging media_player reading.
@@ -951,6 +1116,11 @@ class FrameArtModeSwitch(SwitchEntity):
                         self._available = True
                         self.async_write_ha_state()
                         self._log.info("Art Mode turned OFF for %s", self._device_name)
+                        # Lets the media player switch to the configured art
+                        # exit source, if any.
+                        async_dispatcher_send(
+                            self._hass, f"{SIGNAL_ART_EXITED}_{self._entry.entry_id}"
+                        )
 
                         # Keep the optimistic state and let the media_player
                         # state-change listener correct it authoritatively once
@@ -1068,12 +1238,25 @@ class FrameArtModeSwitch(SwitchEntity):
                 async with asyncio.timeout(8):
                     art_mode = await self._art_api.get_artmode()
                     if art_mode is not None:
-                        self._attr_is_on = art_mode == "on"
+                        incoming = art_mode == "on"
                         self._available = True
-                        self._log.debug(
-                            "Art Mode state updated (WS fallback): %s",
-                            self._attr_is_on,
-                        )
+                        # Same hold as the media_player branch: right after a
+                        # power-on the media_player has no art_mode_status yet,
+                        # and this read is what Home Assistant's refresh after
+                        # the turn_on lands on (#456).
+                        if self._optimistic_blocks(incoming):
+                            self._log.debug(
+                                "Ignoring stale WS art mode=%s (holding "
+                                "optimistic %s)",
+                                incoming,
+                                self._optimistic_value,
+                            )
+                        else:
+                            self._attr_is_on = incoming
+                            self._log.debug(
+                                "Art Mode state updated (WS fallback): %s",
+                                self._attr_is_on,
+                            )
                     else:
                         self._log.debug("Could not get Art Mode state")
         except asyncio.TimeoutError:
@@ -1341,11 +1524,6 @@ class SamsungTVPowerSwitch(SwitchEntity):
         )
 
     @property
-    def name(self) -> str:
-        """Return the name of the switch."""
-        return "Power"
-
-    @property
     def available(self) -> bool:
         """Available unless the media_player is truly unreachable."""
         state = self._get_media_player_state()
@@ -1431,18 +1609,40 @@ class SamsungTVPowerSwitch(SwitchEntity):
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn the TV off.
+        """Turn the TV off using an explicit, verified local command first.
 
-        Priority:
-        - SmartThings configured → Command.OFF (hardware-level, works regardless
-          of TV state including Art Mode).
-        - IP Control paired → powerOff via JSON-RPC (explicit, works from Art
-          Mode, no cloud, future-proof if Samsung disables the WebSocket ports).
-        - Otherwise → media_player.turn_off (KEY_POWER over WebSocket). Note that
-          on Frame TVs this only toggles between viewing and Art Mode rather than
-          issuing a true power-off — which is exactly why the paths above are
-          preferred when available.
+        SmartThings Command.OFF is the hardware-level fallback, including
+        from Art Mode. KEY_POWER on a Frame toggles between viewing and art
+        rather than guaranteeing standby, so it remains the last resort.
         """
+        ip_control = self._get_ip_control()
+        if ip_control is not None:
+            sent_at = time.monotonic()
+            try:
+                if await async_power_off_confirmed(
+                    ip_control,
+                    standby_announced=lambda: self._standby_announced_since(sent_at),
+                ):
+                    self._set_optimistic(False)
+                    self._log.debug("Power switch: TV turned off via IP Control")
+                    return
+                self._log.debug(
+                    "Power switch: local power-off was not confirmed; "
+                    "falling back to SmartThings"
+                )
+            except SamsungIPControlAuthError as ex:
+                self._log.warning(
+                    "Power switch: IP Control token rejected (%s) — re-pair via "
+                    "the integration options; falling back to SmartThings",
+                    ex,
+                )
+            except SamsungIPControlError as ex:
+                self._log.debug(
+                    "Power switch: IP Control turn_off failed (%s), "
+                    "falling back to SmartThings",
+                    ex,
+                )
+
         if self._device_id:
             # SmartThings path — bypasses HA state entirely
             try:
@@ -1467,27 +1667,6 @@ class SamsungTVPowerSwitch(SwitchEntity):
                     ex,
                 )
 
-        # IP Control path — explicit power-off, works from Art Mode.
-        ip_control = self._get_ip_control()
-        if ip_control is not None:
-            try:
-                await ip_control.async_power_off()
-                self._set_optimistic(False)
-                self._log.debug("Power switch: TV turned off via IP Control")
-                return
-            except SamsungIPControlAuthError as ex:
-                self._log.warning(
-                    "Power switch: IP Control token rejected (%s) — re-pair via "
-                    "the integration options; falling back to WebSocket",
-                    ex,
-                )
-            except SamsungIPControlError as ex:
-                self._log.debug(
-                    "Power switch: IP Control turn_off failed (%s), "
-                    "falling back to WebSocket",
-                    ex,
-                )
-
         # WebSocket fallback —
         # media_player._turn_off() handles Art Mode via KEY_POWER natively
         entity_id = self._get_media_player_entity_id()
@@ -1507,6 +1686,15 @@ class SamsungTVPowerSwitch(SwitchEntity):
             self._log.debug("Power switch: TV turned off via media_player (WebSocket)")
         except Exception as ex:
             self._log.error("Power switch: WebSocket turn_off failed: %s", ex)
+
+    def _standby_announced_since(self, mark: float) -> bool:
+        """Whether the TV announced go_to_standby after ``mark`` (monotonic)."""
+        try:
+            art_api = self.hass.data[DOMAIN][self._entry.entry_id].get(DATA_ART_API)
+        except (AttributeError, KeyError):
+            return False
+        heard = getattr(art_api, "standby_last_broadcast", None)
+        return heard is not None and heard >= mark
 
     @callback
     def _handle_media_player_state_change(self, event) -> None:
@@ -1551,3 +1739,28 @@ class SamsungTVPowerSwitch(SwitchEntity):
             )
         # Publish the real state now instead of waiting for the first change.
         self.async_write_ha_state()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# IP Control expert Off/On settings (ip_settings.py)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+class SamsungTVIPSettingSwitch(IPSettingEntity, SwitchEntity):
+    """An IP Control Off/On setting (HDR remastering, eco, motion lighting...)."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        """Initialize the switch."""
+        super().__init__(*args, **kwargs)
+        self._attr_is_on = None
+
+    def _apply(self, value) -> None:
+        self._attr_is_on = None if value is None else str(value).lower() == "on"
+
+    async def async_turn_on(self, **kwargs) -> None:
+        """Turn the setting on."""
+        await self._async_write("On")
+
+    async def async_turn_off(self, **kwargs) -> None:
+        """Turn the setting off."""
+        await self._async_write("Off")

@@ -43,6 +43,7 @@ import requests
 import websocket
 from websocket._exceptions import WebSocketProtocolException
 
+from .shared_read import shared_session_read
 from .shortcuts import SamsungTVShortcuts
 
 DEFAULT_POWER_ON_DELAY = 120
@@ -238,16 +239,24 @@ class SamsungTVAsyncRest:
     ) -> dict[str, Any]:
         """Perform a single async rest request against a specific port."""
         url = _format_rest_url(self._host, target, port)
-        if method == "POST":
-            req = self._session.post(url, timeout=self._timeout, verify_ssl=False)
-        elif method == "PUT":
-            req = self._session.put(url, timeout=self._timeout, verify_ssl=False)
-        elif method == "DELETE":
-            req = self._session.delete(url, timeout=self._timeout, verify_ssl=False)
-        else:
-            req = self._session.get(url, timeout=self._timeout, verify_ssl=False)
-        async with req as resp:
-            return _process_api_response(await resp.text())
+
+        async def read():
+            if method == "POST":
+                req = self._session.post(url, timeout=self._timeout, verify_ssl=False)
+            elif method == "PUT":
+                req = self._session.put(url, timeout=self._timeout, verify_ssl=False)
+            elif method == "DELETE":
+                req = self._session.delete(url, timeout=self._timeout, verify_ssl=False)
+            else:
+                req = self._session.get(url, timeout=self._timeout, verify_ssl=False)
+            async with req as resp:
+                return _process_api_response(await resp.text())
+
+        if method == "GET":
+            return await shared_session_read(
+                self._session, ("TV_REST", url, self._timeout), read
+            )
+        return await read()
 
     async def _rest_request(self, target: str, method: str = "GET") -> dict[str, Any]:
         """Perform async rest request.
@@ -1157,8 +1166,16 @@ class SamsungTVWS:
         """Return current running app."""
         return self._running_app
 
-    def is_app_running(self, app_id: str) -> bool | None:
-        """Return if app_id is running app."""
+    def is_app_running(
+        self, app_id: str, *, max_age: float | None = None
+    ) -> bool | None:
+        """Return whether app_id is running, or None without a usable reading."""
+        if max_age is not None:
+            seen = self._running_apps.get(app_id)
+            if seen is None or not (
+                0 <= (datetime.now(timezone.utc) - seen).total_seconds() <= max_age
+            ):
+                return None
         if app_id == self._running_app:
             return True
         if (last_seen := self._running_apps.get(app_id)) is None:
@@ -1465,11 +1482,29 @@ class SamsungTVWS:
         )
 
     def hold_key(self, key, seconds):
-        """Send a key to the TV and keep it pressed for specific number of seconds"""
-        if self.send_key(key, key_press_delay=0, cmd="Press"):
-            time.sleep(seconds)
-            return self.send_key(key, key_press_delay=0, cmd="Release")
-        return False
+        """Send a key to the TV and keep it pressed for specific number of seconds.
+
+        The Release only goes out on the remote channel that carried the Press.
+        A TV that goes to standby during the hold closes that channel, and
+        _ws_send would then open a new connection just to send the Release:
+        it releases nothing (that connection never pressed the key), and
+        opening a connection to a Frame in networked standby wakes it. A 32"
+        LS03C powered off this way, with IP Control still refusing after a
+        power cut, went to standby on the Press and came back on at the
+        Release, 3 s later (#461).
+        """
+        pressed_on = self._ws_remote
+        if not self.send_key(key, key_press_delay=0, cmd="Press"):
+            return False
+        time.sleep(seconds)
+        if pressed_on is not None and self._ws_remote is not pressed_on:
+            self._log.debug(
+                "Not releasing %s: the channel it was pressed on closed during "
+                "the hold (TV going to standby); a new connection would wake it",
+                key,
+            )
+            return True
+        return self.send_key(key, key_press_delay=0, cmd="Release")
 
     def send_text(self, text, send_delay=None):
         """Send a text string to the TV."""
@@ -1563,6 +1598,46 @@ class SamsungTVWS:
             },
             key_press_delay=0,
         )
+
+    def _send_app_lifecycle(self, method, app_id):
+        """Send an ms.application.* lifecycle command on the control channel.
+
+        Unlike run_app there is no ed.apps.launch fallback: that event only
+        knows how to launch, so without the control channel these cannot be
+        sent at all. Say so rather than returning a silent False.
+        """
+        if not (self._ws_control and self._is_control_connected):
+            self._log.warning(
+                "Cannot send %s for %s: the control channel is not connected",
+                method,
+                app_id,
+            )
+            return False
+
+        self._log.debug("Sending %s for app_id: %s", method, app_id)
+        return self._ws_send(
+            {
+                "id": app_id,
+                "method": method,
+                "params": {"id": app_id},
+            },
+            key_press_delay=0,
+            use_control=True,
+            ws_socket=self._ws_control,
+        )
+
+    def stop_app(self, app_id):
+        """Stop a running app on the TV."""
+        return self._send_app_lifecycle("ms.application.stop", app_id)
+
+    def start_app(self, app_id):
+        """Launch an app by id, skipping the app-type lookup run_app does.
+
+        run_app picks its channel from the installed-app list, which a
+        built-in app is usually missing from; this always sends the
+        documented ms.application.start.
+        """
+        return self._send_app_lifecycle("ms.application.start", app_id)
 
     def open_browser(self, url):
         """Launch the browser app on the TV."""

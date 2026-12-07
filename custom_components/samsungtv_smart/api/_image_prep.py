@@ -37,23 +37,70 @@ def panel_size(resolution: str | None) -> tuple[int, int]:
     return (width, height) if width > 0 and height > 0 else DEFAULT_PANEL
 
 
-def fit_box(image_size: tuple[int, int], panel: tuple[int, int]) -> tuple[int, int]:
-    """Bounding box for an image, matched to the panel's orientation.
+def fit_box(
+    image_size: tuple[int, int],
+    panel: tuple[int, int],
+    rotation: str | None = None,
+) -> tuple[int, int]:
+    """Bounding box for an image on a panel hung as ``rotation``.
 
-    The panel's long and short edges are mapped onto the image's own long and
-    short edges. A landscape photo on a 3840x2160 Frame is capped at 3840x2160;
-    a portrait one at 2160x3840 — which is what a portrait-mounted Frame (the
-    art app has portrait mattes, and IP Control a display rotator) displays.
-    Capping a portrait image at 2160 tall instead would throw away half its
-    detail.
+    The box follows how the Frame is mounted, not the image. A landscape-hung
+    3840x2160 Frame stores a portrait photo taller than 2160 without an error
+    but never displays it: select_image, and a slideshow of its category, get
+    no answer at all. Measured on a 2025 Frame (QE43LS03FAUXXH, landscape):
+    1952x2164 and 2160x3837 uploads stayed off screen, 3837x2160 and the same
+    photo as SmartThings sent it (1623x1800) showed at once. So:
+
+    - ``"portrait"`` (the art app's get_current_rotation): the panel's short
+      edge across, long edge down - 2160x3840 - so a portrait-mounted Frame
+      keeps a portrait photo's full detail;
+    - ``"landscape"``, or unknown: 3840x2160. A portrait photo is shrunk to
+      2160 tall, which every Frame displays; unknown errs on the side that
+      shows the image rather than the one that can lose it.
+
+    ``image_size`` is kept for callers; the box no longer depends on it.
     """
+    del image_size  # the panel's mounting decides the box, not the image
     long_edge, short_edge = max(panel), min(panel)
-    width, height = image_size
-    return (short_edge, long_edge) if height > width else (long_edge, short_edge)
+    if rotation == "portrait":
+        return (short_edge, long_edge)
+    return (long_edge, short_edge)
+
+
+def _to_srgb(img, icc: bytes | None):
+    """Return ``img`` as RGB, colour-converted from its embedded ICC profile to sRGB.
+
+    The Frame ignores ICC profiles, and the profile is dropped on re-encode
+    anyway, so pixels must already be sRGB. Phone photos are usually Display
+    P3 (every recent iPhone, many Androids): sending those values unconverted
+    makes the art look washed out next to the same photo sent by SmartThings,
+    which converts. Without a profile, or if the conversion fails (damaged
+    profile, Pillow built without LittleCMS), fall back to a plain convert -
+    the previous behaviour.
+    """
+    if icc:
+        try:
+            from PIL import ImageCms  # noqa: PLC0415 - lazy, like the rest
+
+            src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+            if img.mode not in ("RGB", "CMYK", "L"):
+                img = img.convert("RGB")
+            return ImageCms.profileToProfile(
+                img,
+                src,
+                ImageCms.createProfile("sRGB"),
+                renderingIntent=ImageCms.Intent.PERCEPTUAL,
+                outputMode="RGB",
+            )
+        except Exception:  # noqa: BLE001 - keep the upload working regardless
+            pass
+    return img.convert("RGB")
 
 
 def normalise_for_frame(
-    data: bytes, panel: tuple[int, int] = DEFAULT_PANEL
+    data: bytes,
+    panel: tuple[int, int] = DEFAULT_PANEL,
+    rotation: str | None = None,
 ) -> tuple[bytes, str]:
     """Return (jpeg_bytes, ".jpg") the TV can decode. Blocking — use executor.
 
@@ -61,7 +108,8 @@ def normalise_for_frame(
     chroma — because that is what cameras, phones and the SmartThings app emit,
     and what the TV reliably accepts; maximal settings (quality 100, 4:4:4)
     were refused by the Frame. EXIF orientation is applied before the metadata
-    is dropped, so portrait photos are not sent sideways.
+    is dropped, so portrait photos are not sent sideways, and colours are
+    converted to sRGB from the embedded ICC profile (see ``_to_srgb``).
     """
     from PIL import Image, ImageOps  # noqa: PLC0415 - lazy: keep PIL out of import
 
@@ -73,9 +121,10 @@ def normalise_for_frame(
         pass
 
     with Image.open(io.BytesIO(data)) as img:
+        icc = img.info.get("icc_profile")  # read before transpose copies the image
         img = ImageOps.exif_transpose(img)  # honour rotation, then drop EXIF
-        rgb = img.convert("RGB")
-        box = fit_box(rgb.size, panel)
+        rgb = _to_srgb(img, icc)
+        box = fit_box(rgb.size, panel, rotation)
         if rgb.width > box[0] or rgb.height > box[1]:
             rgb.thumbnail(box, Image.LANCZOS)
         out = io.BytesIO()

@@ -8,7 +8,9 @@ select_picture_mode:
     picture_mode:
       name: Picture Mode
       description: Name of the picture mode to switch to. Possible options
-        can be found in the picture_mode_list state attribute.
+        can be found in the picture_mode_list state attribute. Applied over
+        IP Control when paired and the TV supports it, then SmartThings,
+        then a remote key.
       required: true
       example: "Standard"
       selector:
@@ -124,7 +126,7 @@ art_select_image:
   fields:
     content_id:
       name: Content ID
-      description: The content ID of the artwork (e.g., SAM-F0206, MY-F0001)
+      description: The content ID of the artwork (e.g., SAM-F0206, MY_F0001)
       required: true
       example: "SAM-F0206"
       selector:
@@ -138,6 +140,17 @@ art_select_image:
     show:
       name: Show Immediately
       description: If true, immediately display the artwork
+      required: false
+      default: true
+      selector:
+        boolean:
+    wake:
+      name: Wake the TV
+      description: >-
+        If true (default), power the TV on and switch it to Art Mode first. If
+        false, only change the artwork while Art Mode is already on screen, and
+        do nothing otherwise — for slideshow loops that keep running while the
+        TV is off.
       required: false
       default: true
       selector:
@@ -243,6 +256,15 @@ art_upload_batch:
       selector:
         boolean:
 
+art_folder_sync:
+  name: Sync Art Folder
+  description: >-
+    Run a folder sync pass now (folder sync must be enabled in the options).
+    Returns what was uploaded and deleted (use a response variable).
+  target:
+    entity:
+      integration: samsungtv_smart
+
 art_delete:
   name: Delete Artwork
   description: Delete an uploaded artwork from the TV. Only user-uploaded content (MY-* or MY_*) can be deleted.
@@ -254,13 +276,13 @@ art_delete:
       name: Content ID
       description: The content ID to delete (must start with MY- or MY_)
       required: true
-      example: "MY-F0001"
+      example: "MY_F0001"
       selector:
         text:
 
 art_get_thumbnail:
   name: Get Artwork Thumbnail
-  description: Download the thumbnail image for a specific piece of artwork. Thumbnails are saved to /config/www/frame_art/ in organized subdirectories (personal/, store/, other/). Skips if file already exists unless Force Download is enabled. Works with all image types including Samsung Art Store.
+  description: Download the thumbnail image for a specific piece of artwork. Thumbnails are saved to /config/.storage/samsungtv_smart/frame_art/ in organized subdirectories (personal/, store/, other/). Skips if file already exists unless Force Download is enabled. Works with all image types including Samsung Art Store.
   target:
     entity:
       integration: samsungtv_smart
@@ -282,7 +304,7 @@ art_get_thumbnail:
 
 art_get_thumbnails_batch:
   name: Batch Download Artwork Thumbnails
-  description: Download thumbnails for multiple artworks at once. Automatically organizes into /config/www/frame_art/personal/, /store/, /other/. Skips files that already exist (unless Force Download is enabled). All image types supported equally - NO DRM assumptions! Perfect for Lovelace galleries.
+  description: Download thumbnails for multiple artworks at once. Automatically organizes into /config/.storage/samsungtv_smart/frame_art/personal/, /store/, /other/. Skips files that already exist (unless Force Download is enabled). All image types supported equally - NO DRM assumptions! Perfect for Lovelace galleries.
   target:
     entity:
       integration: samsungtv_smart
@@ -333,6 +355,17 @@ art_set_brightness:
           min: 0
           max: 100
           step: 10
+    wake:
+      name: Wake the TV
+      description: >-
+        If true (default), power the TV on and switch it to Art Mode first. If
+        false, only apply the change while Art Mode is already on screen, and
+        do nothing otherwise — for automations that must not pull the TV out
+        of an app or a menu.
+      required: false
+      default: true
+      selector:
+        boolean:
 
 art_get_brightness:
   name: Get Art Mode Brightness
@@ -358,6 +391,17 @@ art_set_color_temperature:
           min: -5
           max: 5
           step: 1
+    wake:
+      name: Wake the TV
+      description: >-
+        If true (default), power the TV on and switch it to Art Mode first. If
+        false, only apply the change while Art Mode is already on screen, and
+        do nothing otherwise — for automations that must not pull the TV out
+        of an app or a menu.
+      required: false
+      default: true
+      selector:
+        boolean:
 
 art_get_color_temperature:
   name: Get Art Mode Color Temperature
@@ -386,6 +430,17 @@ art_change_matte:
       example: "modern_apricot"
       selector:
         text:
+    wake:
+      name: Wake the TV
+      description: >-
+        If true (default), power the TV on and switch it to Art Mode first. If
+        false, only apply the change while Art Mode is already on screen, and
+        do nothing otherwise — for automations that must not pull the TV out
+        of an app or a menu.
+      required: false
+      default: true
+      selector:
+        boolean:
 
 art_set_photo_filter:
   name: Set Photo Filter
@@ -407,6 +462,7 @@ art_set_photo_filter:
       example: "ink"
       selector:
         select:
+          translation_key: photo_filter
           options:
             - "none"
             - "mono"
@@ -436,6 +492,98 @@ art_get_matte_list:
     entity:
       integration: samsungtv_smart
 
+art_get_device_info:
+  name: Get Art Device Info
+  description: >-
+    Read the art app's capability flags (motion sensor, brightness sensor,
+    colour tone, resolution, flash size), the panel orientation and the Art
+    Mode picture type. Returns response data.
+  target:
+    entity:
+      integration: samsungtv_smart
+
+art_set_picture_mode:
+  name: Set Art Picture Mode
+  description: >-
+    Set the Art Mode picture type (the art app's art_picture_mode). The value
+    is the TV platform's own number: read the current one with
+    art_get_device_info, or from the Frame Art sensor's art_picture_mode
+    attribute, before changing it.
+  target:
+    entity:
+      integration: samsungtv_smart
+  fields:
+    art_picture_mode:
+      name: Art picture mode
+      description: Picture type value as reported by the TV
+      required: true
+      selector:
+        number:
+          min: 0
+          mode: box
+
+art_restart_app:
+  name: Restart the Art Mode app
+  description: >-
+    Stop and relaunch the TV's built-in Art Mode app (org.tizen.art-app).
+    Last resort for a Frame whose art app has stopped answering — the one
+    whose Art Mode no longer toggles from Home Assistant nor from the TV's
+    own remote. It is the software equivalent of a power cycle, without
+    cutting the power. EXPERIMENTAL: the art app is a built-in Tizen app and
+    some models decline to stop one, in which case the TV accepts the
+    command and nothing changes. The panel may go dark while the app is
+    down. The response reports the stop and the start separately.
+  target:
+    entity:
+      integration: samsungtv_smart
+  fields:
+    delay:
+      name: Delay
+      description: >-
+        Seconds to wait between stopping the app and launching it again.
+        Raise it if the app comes back in the same wedged state.
+      required: false
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 0.5
+          unit_of_measurement: seconds
+          mode: box
+
+art_recover:
+  name: Recover the Art Mode channel
+  description: >-
+    Press KEY_POWER once to revive a Frame whose Art Mode channel has
+    wedged — the socket connects but ms.channel.ready never arrives and
+    every art request times out. On some 2020 Frames this is the only thing
+    that brings the art app back (art_restart_app does nothing there). Meant
+    for TVs with no IP Control paired, driven from your own automation.
+    WARNING: KEY_POWER TOGGLES Art Mode on a Frame — pressing it while the TV
+    is already in Art Mode turns the panel off. The service therefore refuses
+    when Art Mode is already on, and when the TV is off; it acts only on a
+    powered TV that is not currently in Art Mode. It presses once, waits, and
+    reports whether Art Mode came back.
+  target:
+    entity:
+      integration: samsungtv_smart
+  fields:
+    delay:
+      name: Delay
+      description: >-
+        Seconds to wait after the key press before reading back whether Art
+        Mode recovered.
+      required: false
+      default: 6
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 0.5
+          unit_of_measurement: seconds
+          mode: box
+
 art_set_favourite:
   name: Set Favourite Status
   description: Add or remove artwork from favourites.
@@ -456,6 +604,7 @@ art_set_favourite:
       default: "on"
       selector:
         select:
+          translation_key: favourite_status
           options:
             - "on"
             - "off"
@@ -478,19 +627,15 @@ art_set_slideshow:
       selector:
         select:
           custom_value: true
+          translation_key: slideshow_duration
           options:
-            - label: "3 minutes"
-              value: "3min"
-            - label: "15 minutes"
-              value: "15min"
-            - label: "1 hour"
-              value: "1h"
-            - label: "12 hours"
-              value: "12h"
-            - label: "1 day"
-              value: "1d"
-            - label: "7 days"
-              value: "7d"
+            - "3min"
+            - "15min"
+            - "1h"
+            - "12h"
+            - "1d"
+            - "7d"
+            - "off"
     shuffle:
       name: Shuffle
       description: Enable shuffle mode
@@ -500,14 +645,42 @@ art_set_slideshow:
         boolean:
     category_id:
       name: Category
-      description: Category number (2=My Photos, 4=Favorites, 8=Store)
+      description: >-
+        What to rotate. Pick a My Collection category, or type an Art Store
+        collection's full id to play it (what the TV's own "Display All"
+        does) - the current_category_id attribute of the Frame Art sensor
+        while one of its works is shown, e.g. STORE22_C0003_SC_477.
       required: false
-      default: 2
+      default: "2"
+      example: "4"
       selector:
-        number:
-          min: 2
-          max: 8
-          step: 2
+        select:
+          custom_value: true
+          translation_key: art_category
+          options:
+            - "2"
+            - "4"
+            - "8"
+    sub_category_id:
+      name: Sub-category
+      description: >-
+        Passed through as the Art app's sub_category_id. Leave empty: a 2025
+        Frame plays a collection from its full id in Category alone.
+      required: false
+      example: ""
+      selector:
+        text:
+    wake:
+      name: Wake the TV
+      description: >-
+        If true (default), power the TV on and switch it to Art Mode first. If
+        false, only apply the change while Art Mode is already on screen, and
+        do nothing otherwise — for automations that must not pull the TV out
+        of an app or a menu.
+      required: false
+      default: true
+      selector:
+        boolean:
 
 art_set_auto_rotation:
   name: Set Auto Rotation
@@ -531,19 +704,15 @@ art_set_auto_rotation:
       selector:
         select:
           custom_value: true
+          translation_key: slideshow_duration
           options:
-            - label: "3 minutes"
-              value: "3min"
-            - label: "15 minutes"
-              value: "15min"
-            - label: "1 hour"
-              value: "1h"
-            - label: "12 hours"
-              value: "12h"
-            - label: "1 day"
-              value: "1d"
-            - label: "7 days"
-              value: "7d"
+            - "3min"
+            - "15min"
+            - "1h"
+            - "12h"
+            - "1d"
+            - "7d"
+            - "off"
     shuffle:
       name: Shuffle
       description: Enable shuffle mode
@@ -553,12 +722,40 @@ art_set_auto_rotation:
         boolean:
     category_id:
       name: Category
-      description: Category number (2=My Photos, 4=Favorites, 8=Store)
+      description: >-
+        What to rotate. Pick a My Collection category, or type an Art Store
+        collection's full id to play it (what the TV's own "Display All"
+        does) - the current_category_id attribute of the Frame Art sensor
+        while one of its works is shown, e.g. STORE22_C0003_SC_477.
       required: false
-      default: 2
+      default: "2"
+      example: "4"
       selector:
-        number:
-          min: 2
-          max: 8
-          step: 2
+        select:
+          custom_value: true
+          translation_key: art_category
+          options:
+            - "2"
+            - "4"
+            - "8"
+    sub_category_id:
+      name: Sub-category
+      description: >-
+        Passed through as the Art app's sub_category_id. Leave empty: a 2025
+        Frame plays a collection from its full id in Category alone.
+      required: false
+      example: ""
+      selector:
+        text:
+    wake:
+      name: Wake the TV
+      description: >-
+        If true (default), power the TV on and switch it to Art Mode first. If
+        false, only apply the change while Art Mode is already on screen, and
+        do nothing otherwise — for automations that must not pull the TV out
+        of an app or a menu.
+      required: false
+      default: true
+      selector:
+        boolean:
 

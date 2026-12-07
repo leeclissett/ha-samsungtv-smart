@@ -7,12 +7,18 @@ from collections.abc import Callable
 from datetime import timedelta
 from enum import Enum
 import logging
+import time
 from typing import NoReturn
 
 from aiohttp import ClientResponse, ClientResponseError, ClientSession
 from pysmartthings import SmartThings
 
 from homeassistant.util import Throttle
+
+if __package__:
+    from .shared_read import shared_json_get
+else:
+    from shared_read import shared_json_get
 
 # Capability names as strings (pysmartthings v6.0+ compatibility)
 CAP_SWITCH = "switch"
@@ -72,12 +78,16 @@ class _STLoggerAdapter(logging.LoggerAdapter):
 API_BASEURL = "https://api.smartthings.com/v1"
 API_DEVICES = f"{API_BASEURL}/devices"
 
-# Seconds to wait after a setPictureMode + refresh before reading the mode
-# back to check the TV actually applied it. Long enough for the refresh to
-# propagate a fresh panel read to the cloud in the common case, short enough
-# that a wrongly-unconfirmed retry (a harmless duplicate send of the same
-# mode via the other capability) doesn't feel laggy.
-PICTURE_MODE_VERIFY_DELAY = 5
+# After a setPictureMode + refresh, the mode is read back every
+# PICTURE_MODE_VERIFY_INTERVAL seconds until it matches, for at most
+# PICTURE_MODE_VERIFY_TIMEOUT seconds. The cloud's copy of the panel lags by a
+# variable amount: on a Frame 2024 (QE55LS03D) it still showed the previous
+# mode 6.6 s after an accepted send the panel had already applied, and caught
+# up a few seconds later. A single read at 5 s took that lag for a refusal and
+# sent the same mode again through the next variant, which the TV answers on
+# screen with "function not available".
+PICTURE_MODE_VERIFY_INTERVAL = 3
+PICTURE_MODE_VERIFY_TIMEOUT = 15
 
 # Device types
 DEVICE_TYPE_OCF = "OCF"
@@ -86,6 +96,8 @@ DEVICE_TYPE_NAMES = ["Samsung OCF TV", "x.com.st.d.monitor"]
 
 # Component name
 COMPONENT_MAIN = "main"
+PERIODIC_REFRESH_INTERVAL = 60.0
+PERIODIC_REFRESH_MAX_BACKOFF = 15 * 60.0
 
 
 class STStatus(Enum):
@@ -98,6 +110,11 @@ class STStatus(Enum):
 
 class SmartThingsTV:
     """Class to read status for TV registered in SmartThings cloud using pysmartthings."""
+
+    _refresh_failures = 0
+    _next_periodic_refresh = 0.0
+    _periodic_refresh_in_progress = False
+    _refresh_request_seq = 0
 
     def __init__(
         self,
@@ -158,6 +175,10 @@ class SmartThingsTV:
         # Seeded from persisted entry data at startup; tried first on every
         # change, with the other capability kept as fallback.
         self._verified_picture_mode_capability: str | None = None
+        # Bumped by every async_set_picture_mode call: an older call that sees
+        # a newer number stops instead of verifying against, or re-sending
+        # over, the mode the newer call asked for.
+        self._picture_mode_seq = 0
         # Optional callback (set by the media_player) invoked with the verified
         # capability name so it can be persisted across HA restarts.
         self.picture_mode_capability_persist_cb: Callable[[str], None] | None = None
@@ -192,12 +213,20 @@ class SmartThingsTV:
                 "Ignoring unknown persisted picture mode capability: %s", capability
             )
 
+    def set_api_key(self, api_key: str) -> None:
+        """Switch to a new API key, if it differs from the one in use."""
+        if api_key and api_key != self._api_key:
+            self._api_key = api_key
+            self._st.authenticate(api_key)
+            self._refresh_failures = 0
+            self._next_periodic_refresh = 0.0
+            self._refresh_request_seq += 1
+
     def _get_api_key(self) -> str:
         """Get API key used to connect to SmartThings."""
         if self._api_key_callback is not None:
             if api_key := self._api_key_callback():
-                self._api_key = api_key
-                self._st.authenticate(api_key)
+                self.set_api_key(api_key)
         return self._api_key
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -328,7 +357,7 @@ class SmartThingsTV:
         capability: str,
         command: str,
         arguments: list | None = None,
-    ) -> None:
+    ) -> bool:
         """Send a command via direct REST API.
 
         Used instead of pysmartthings Command class, which is an Enum in
@@ -336,7 +365,7 @@ class SmartThingsTV:
         """
         if not self._device_id or not self._session:
             self._log.error("Cannot send REST command: device_id or session missing")
-            return
+            return False
 
         api_key = self._get_api_key()
         url = f"{API_DEVICES}/{self._device_id}/commands"
@@ -385,6 +414,8 @@ class SmartThingsTV:
                     capability,
                     command,
                 )
+                return False
+            return True
 
     async def _raise_command_refused(
         self, resp: ClientResponse, capability: str, command: str
@@ -561,7 +592,8 @@ class SmartThingsTV:
             )
             self._log.debug("Samsung TV: fetching input sources via REST: %s", cap_name)
             try:
-                async with self._session.get(
+                async with shared_json_get(
+                    self._session,
                     url,
                     headers={
                         "Authorization": f"Bearer {api_key}",
@@ -739,7 +771,8 @@ class SmartThingsTV:
             f"/components/main/capabilities/{capability}/status"
         )
         try:
-            async with self._session.get(
+            async with shared_json_get(
+                self._session,
                 url,
                 headers={
                     "Authorization": f"Bearer {api_key}",
@@ -841,15 +874,30 @@ class SmartThingsTV:
     # ──────────────────────────────────────────────────────────────────────────
 
     @Throttle(timedelta(seconds=1))
-    async def async_device_update(self, use_channel_info: bool = True):
-        """Update device status using pysmartthings."""
+    async def async_device_update(
+        self,
+        use_channel_info: bool = True,
+        allow_refresh: bool = True,
+    ):
+        """Update device status using pysmartthings.
+
+        ``allow_refresh`` controls only the active SmartThings refresh command.
+        Status polling still runs when it is false. The media player uses its
+        locally detected power state for this flag so a stale cloud ON state
+        cannot keep sending refresh commands to a sleeping TV.
+        """
         self._get_api_key()
 
         # Periodically send a refresh command to force the TV to report
         # its actual state to SmartThings cloud. Without this, values like
         # pictureMode remain stale (e.g. always "Standard") until the
         # SmartThings app is opened. Throttled to once per 60 seconds.
-        if self._state == STStatus.STATE_ON:
+        #
+        # SmartThings can keep reporting switch=on after the panel has already
+        # powered down. In that case refresh returns FAILED every minute. Gate
+        # the active command on the caller's local power verdict, while still
+        # allowing the normal read-only status poll below.
+        if allow_refresh and self._state == STStatus.STATE_ON:
             await self._periodic_refresh()
 
         try:
@@ -1216,9 +1264,14 @@ class SmartThingsTV:
         ``custom.picturemode`` under self-published OAuth app clients (the
         official app / a PAT actuate the same panel fine, issue #116). So
         after each accepted send the mode is read back, and if the TV did
-        not apply it the other capability is tried too. A redundant send of
-        the same target mode is harmless.
+        not apply it the other capability is tried too — but only once the
+        read-back has had time to catch up (see _async_verify_picture_mode):
+        a redundant send of a mode the panel already applied is not harmless,
+        the TV answers it on screen with "function not available".
         """
+        self._picture_mode_seq += 1
+        seq = self._picture_mode_seq
+
         if self._state != STStatus.STATE_ON:
             self._log.debug(
                 "Cannot set picture mode: TV state is %s (not ON)", self._state
@@ -1286,6 +1339,13 @@ class SmartThingsTV:
         for capability, form in attempts:
             if capability in unsupported:
                 continue
+            if seq != self._picture_mode_seq:
+                self._log.debug(
+                    "Picture mode '%s' superseded by a newer request; not "
+                    "sending further variants",
+                    mode,
+                )
+                return None
             argument = forms[form]
             try:
                 await self._send_rest_command(
@@ -1328,6 +1388,9 @@ class SmartThingsTV:
                 form,
                 argument,
             )
+            # Whether an earlier variant of this call was accepted too: if so,
+            # a match now cannot tell which of the two the panel applied.
+            sent_before = any_sent
             any_sent = True
             self._picture_mode = mode
 
@@ -1341,11 +1404,25 @@ class SmartThingsTV:
             # Read the mode back: COMPLETED does not guarantee the panel
             # applied it (see docstring). None = could not verify — assume
             # applied rather than blind-firing the remaining attempts.
-            applied = await self._async_verify_picture_mode(mode, mode_id)
+            applied = await self._async_verify_picture_mode(mode, mode_id, seq)
             if applied:
                 # Confirmed on the panel: remember this (capability, form) so
                 # later changes go straight through (persisted across restarts).
-                self._remember_picture_mode_capability(f"{capability}|{form}")
+                # When an earlier variant of THIS call was also accepted, only
+                # memorize if the panel reported the mode on the very FIRST
+                # read (applied == PICTURE_MODE_VERIFY_INTERVAL): an immediate
+                # apply is attributable to this send, whereas a match that
+                # arrived only after further polling could be the earlier
+                # variant applying late (#116). An immediate apply after a
+                # verified-not-applied earlier variant is the signal that a
+                # panel consistently needs this form — e.g. an S90D under HDR
+                # content that ignores the display name and only actuates on
+                # the HDR mode id (#432). Should a flaky read ever memorize the
+                # wrong form, a later verified apply through the other form
+                # overwrites it, so the memory self-corrects within one change.
+                matched_on_first_read = applied == PICTURE_MODE_VERIFY_INTERVAL
+                if not sent_before or matched_on_first_read:
+                    self._remember_picture_mode_capability(f"{capability}|{form}")
                 return True
             if applied is None:
                 return None
@@ -1398,20 +1475,52 @@ class SmartThingsTV:
             except Exception as err:  # pylint: disable=broad-except
                 self._log.debug("Could not persist picture mode capability: %s", err)
 
-    async def _async_verify_picture_mode(self, mode: str, mode_id: str) -> bool | None:
-        """Return whether the TV now reports the requested mode, None if unknown.
+    async def _async_verify_picture_mode(
+        self, mode: str, mode_id: str, seq: int | None = None
+    ) -> int | bool | None:
+        """Return the seconds waited when the TV first reported the mode.
 
-        Waits a few seconds after the refresh command so the cloud has a
-        chance to re-read the panel, then GETs the capability status
-        directly. The ``pictureMode`` attribute reports the display NAME on
-        some models (Frame 2024: "Dynamique") and the internal id on others —
-        both representations of the target are accepted (normalized through
-        the name<->id map). Returns None when the read fails — the caller
-        must not treat that as "not applied".
+        Reads the capability status every PICTURE_MODE_VERIFY_INTERVAL seconds
+        after the refresh command, until it matches or
+        PICTURE_MODE_VERIFY_TIMEOUT has passed: the cloud catches up with the
+        panel after a variable delay. On a match returns the elapsed seconds
+        (a positive int, == PICTURE_MODE_VERIFY_INTERVAL when the very first
+        read already matched) so the caller can tell an immediate apply from a
+        lagged one. Returns False only when the TV answered and never reported
+        the mode, None when no read succeeded or a newer request (``seq``) took
+        over — the caller must not treat that as "not applied".
         """
         if not self._device_id or not self._session:
             return None
-        await asyncio.sleep(PICTURE_MODE_VERIFY_DELAY)
+        answered = False
+        waited = 0
+        while waited < PICTURE_MODE_VERIFY_TIMEOUT:
+            await asyncio.sleep(PICTURE_MODE_VERIFY_INTERVAL)
+            waited += PICTURE_MODE_VERIFY_INTERVAL
+            if seq is not None and seq != self._picture_mode_seq:
+                return None
+            raw_mode = await self._async_read_picture_mode()
+            if raw_mode is None:
+                continue
+            answered = True
+            self._log.debug(
+                "Picture mode verify after %ds: TV reports '%s' (wanted '%s' / "
+                "id '%s')",
+                waited,
+                raw_mode,
+                mode,
+                mode_id,
+            )
+            if self._picture_mode_matches(raw_mode, mode, mode_id):
+                return waited
+        return False if answered else None
+
+    async def _async_read_picture_mode(self) -> str | None:
+        """GET the picture mode capability status; None when unreadable.
+
+        The ``pictureMode`` attribute reports the display NAME on some models
+        (Frame 2024: "Dynamique") and the internal id on others.
+        """
         capability = self._picture_mode_capability or "samsungvd.pictureMode"
         url = (
             f"{API_DEVICES}/{self._device_id}"
@@ -1434,15 +1543,10 @@ class SmartThingsTV:
         except Exception as err:
             self._log.debug("Picture mode verify read failed: %s", err)
             return None
-        raw_mode = data.get("pictureMode", {}).get("value")
-        if not raw_mode:
-            return None
-        self._log.debug(
-            "Picture mode verify: TV reports '%s' (wanted '%s' / id '%s')",
-            raw_mode,
-            mode,
-            mode_id,
-        )
+        return data.get("pictureMode", {}).get("value") or None
+
+    def _picture_mode_matches(self, raw_mode: str, mode: str, mode_id: str) -> bool:
+        """Whether a reported mode is the target, as a name or as an id."""
         if raw_mode in (mode, mode_id):
             return True
         # Normalize through the map: raw may be a name where we hold the id,
@@ -1455,31 +1559,53 @@ class SmartThingsTV:
                 return True  # raw is the id of our target name
         return False
 
-    async def _async_refresh_device_status(self) -> None:
+    async def _async_refresh_device_status(self) -> bool:
         """Send a 'refresh' command to force SmartThings to re-read TV state.
 
         The SmartThings app does this when opened, which is why the API
         returns correct values after opening the app. Samsung confirmed
         this is the recommended workaround for stale capability values.
         """
+        self._refresh_request_seq += 1
+        request_seq = self._refresh_request_seq
         try:
-            await self._send_rest_command(
+            self._get_api_key()
+            request_seq = self._refresh_request_seq
+            result = await self._send_rest_command(
                 capability="refresh",
                 command="refresh",
             )
-            self._log.debug("Sent refresh command to update SmartThings state")
+            succeeded = result is True
         except Exception as err:
+            succeeded = False
             self._log.debug("Refresh command failed (non-critical): %s", err)
+        if request_seq == self._refresh_request_seq:
+            self._refresh_failures = (
+                0 if succeeded else min(self._refresh_failures + 1, 4)
+            )
+            interval = min(
+                PERIODIC_REFRESH_INTERVAL * 2**self._refresh_failures,
+                PERIODIC_REFRESH_MAX_BACKOFF,
+            )
+            self._next_periodic_refresh = time.monotonic() + interval
+            self._log.debug(
+                "SmartThings active refresh %s; next background attempt in %.0fs",
+                "accepted" if succeeded else "failed",
+                interval,
+            )
+        return succeeded
 
-    @Throttle(timedelta(seconds=60))
     async def _periodic_refresh(self) -> None:
-        """Periodically refresh SmartThings state during polling.
-
-        Ensures that changes made via the TV remote control or other
-        sources are reflected in the SmartThings API. Throttled to
-        once per 60 seconds to avoid API rate limiting.
-        """
-        await self._async_refresh_device_status()
+        """Back off background refreshes; command verification bypasses this method."""
+        now = time.monotonic()
+        if self._periodic_refresh_in_progress or now < self._next_periodic_refresh:
+            return
+        self._periodic_refresh_in_progress = True
+        self._next_periodic_refresh = now + PERIODIC_REFRESH_INTERVAL
+        try:
+            await self._async_refresh_device_status()
+        finally:
+            self._periodic_refresh_in_progress = False
 
 
 class InvalidSmartThingsSoundMode(RuntimeError):

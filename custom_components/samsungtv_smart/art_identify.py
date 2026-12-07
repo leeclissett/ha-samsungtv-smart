@@ -47,6 +47,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
+from .art_files import art_dir
 from .const import (
     ART_CACHE_TTL_HIT,
     ART_CACHE_TTL_MISS,
@@ -467,12 +468,17 @@ def _anthropic_output_schema() -> dict[str, Any]:
     ``additionalProperties: false`` on every object, no recursion, and no
     numeric/length keywords (``minimum``, ``minLength``, ...) — so the shape is
     expressed with types and ``required`` alone.
+
+    The API also caps how many parameters may use a union type (a type array
+    or ``anyOf``): one ``["string", "null"]`` per translated field per
+    language came to 25 and was rejected with a 400. Translated fields are
+    therefore plain strings, with an empty string meaning "unknown";
+    ``_normalize_result`` already treats an empty value as missing and falls
+    back to English.
     """
     translated = {
         "type": "object",
-        "properties": {
-            field: {"type": ["string", "null"]} for field in TRANSLATED_FIELDS
-        },
+        "properties": {field: {"type": "string"} for field in TRANSLATED_FIELDS},
         "required": list(TRANSLATED_FIELDS),
         "additionalProperties": False,
     }
@@ -920,7 +926,7 @@ async def async_identify_for_entry(
             "content_id": content_id,
         }
 
-    path = hass.config.path("www", "frame_art", entry.entry_id, "current.jpg")
+    path = art_dir(hass, entry.entry_id, "current.jpg")
     try:
         image_bytes = await hass.async_add_executor_job(_read_file_bytes, path)
     except OSError as ex:
