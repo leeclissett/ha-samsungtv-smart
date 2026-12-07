@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from numbers import Number
+import os
+import re
 import socket
 from typing import Any, Dict
 import uuid
@@ -11,6 +13,7 @@ import uuid
 import voluptuous as vol
 
 from homeassistant.components.binary_sensor import DOMAIN as BS_DOMAIN
+from homeassistant.components.media_player import DOMAIN as MP_DOMAIN
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
     ConfigEntry,
@@ -38,11 +41,15 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     ObjectSelector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
 )
 
 from . import (
@@ -54,6 +61,9 @@ from . import (
     update_shared_oauth_token,
 )
 from .const import (
+    ART_FOLDER_DELETE_MODES,
+    ART_FOLDER_OPTIONS,
+    ART_FOLDER_SLIDESHOW_OPTIONS,
     ART_LLM_PROVIDERS,
     ATTR_DEVICE_MAC,
     ATTR_DEVICE_MODEL,
@@ -66,11 +76,20 @@ from .const import (
     CONF_APP_LAUNCH_METHOD,
     CONF_APP_LIST,
     CONF_APP_LOAD_METHOD,
+    CONF_ART_EXIT_SOURCE,
+    CONF_ART_FOLDER_DELETE,
+    CONF_ART_FOLDER_INTERVAL,
+    CONF_ART_FOLDER_MATTE,
+    CONF_ART_FOLDER_PATH,
+    CONF_ART_FOLDER_SHUFFLE,
+    CONF_ART_FOLDER_SLIDESHOW,
+    CONF_ART_FOLDER_SYNC,
     CONF_ART_IDENTIFY_ENABLE,
     CONF_ART_IDENTIFY_PERSONAL,
     CONF_ART_LLM_API_KEY,
     CONF_ART_LLM_MODEL,
     CONF_ART_LLM_PROVIDER,
+    CONF_ART_ON_NON_FRAME,
     CONF_ART_PORT,
     CONF_ART_VISION_API_KEY,
     CONF_AUTH_METHOD,
@@ -82,6 +101,7 @@ from .const import (
     CONF_DUMP_APPS,
     CONF_ENABLE_IP_CONTROL,
     CONF_EXT_POWER_ENTITY,
+    CONF_EXTERNAL_AUDIO_ENTITY,
     CONF_IP_CONTROL_ART_MODE,
     CONF_IP_CONTROL_FW_VERSION,
     CONF_IP_CONTROL_MODEL_ID,
@@ -93,11 +113,15 @@ from .const import (
     CONF_PING_PORT,
     CONF_POWER_ON_METHOD,
     CONF_RECONFIGURE_GENERATION,
+    CONF_REPORT_ART_MODE_AS_OFF,
+    CONF_REST_APP_LIST,
+    CONF_REST_APP_POLL_INTERVAL,
     CONF_REST_PORT,
     CONF_SHOW_CHANNEL_NR,
     CONF_SOURCE_LIST,
     CONF_ST_ENTRY_UNIQUE_ID,
     CONF_ST_PICTURE_MODE_CAPABILITY,
+    CONF_ST_POLL_OFF_INTERVAL,
     CONF_ST_POLL_ON_INTERVAL,
     CONF_SUPPORTS_GET_BRIGHTNESS,
     CONF_SUPPORTS_GET_COLOR_TEMPERATURE,
@@ -110,27 +134,38 @@ from .const import (
     CONF_USE_ST_STATUS_INFO,
     CONF_WOL_REPEAT,
     CONF_WS_NAME,
+    DEFAULT_ART_FOLDER_DELETE,
+    DEFAULT_ART_FOLDER_INTERVAL,
+    DEFAULT_ART_FOLDER_MATTE,
+    DEFAULT_ART_FOLDER_SLIDESHOW,
     DEFAULT_CONTENT_LIST_INTERVAL,
     DEFAULT_IP_CONTROL_POLL_INTERVAL,
     DEFAULT_PORT,
+    DEFAULT_REPORT_ART_MODE_AS_OFF,
+    DEFAULT_REST_APP_LIST,
+    DEFAULT_REST_APP_POLL_INTERVAL,
+    DEFAULT_ST_POLL_OFF_INTERVAL,
     DEFAULT_ST_POLL_ON_INTERVAL,
     DOMAIN,
     IP_CONTROL_PORTS,
     MAX_CONTENT_LIST_INTERVAL,
     MAX_IP_CONTROL_POLL_INTERVAL,
+    MAX_ST_POLL_OFF_INTERVAL,
     MAX_ST_POLL_ON_INTERVAL,
     MAX_WOL_REPEAT,
     MIN_CONTENT_LIST_INTERVAL,
     MIN_IP_CONTROL_POLL_INTERVAL,
-    MIN_ST_POLL_ON_INTERVAL,
     RESULT_ST_DEVICE_NOT_FOUND,
     RESULT_ST_DEVICE_USED,
     RESULT_SUCCESS,
     RESULT_WRONG_APIKEY,
+    ST_POLL_OFF_DISABLED,
+    ST_POLL_ON_DISABLED,
     AppLaunchMethod,
     AppLoadMethod,
     PowerOnMethod,
     __min_ha_version__,
+    retitled_entry,
 )
 from .logo import LOGO_OPTION_DEFAULT, LogoOption
 
@@ -168,15 +203,22 @@ CONF_AUTH_METHOD_SELECT = "auth_method"
 
 ADVANCED_OPTIONS = [
     CONF_APP_LAUNCH_METHOD,
+    CONF_REST_APP_LIST,
+    CONF_REST_APP_POLL_INTERVAL,
+    CONF_ART_EXIT_SOURCE,
     CONF_CONTENT_LIST_INTERVAL,
     CONF_DUMP_APPS,
     CONF_EXT_POWER_ENTITY,
+    CONF_EXTERNAL_AUDIO_ENTITY,
     CONF_PING_PORT,
     CONF_IP_CONTROL_POLL_INTERVAL,
+    CONF_ST_POLL_OFF_INTERVAL,
     CONF_ST_POLL_ON_INTERVAL,
     CONF_WOL_REPEAT,
     CONF_TOGGLE_ART_MODE,
     CONF_USE_MUTE_CHECK,
+    CONF_REPORT_ART_MODE_AS_OFF,
+    CONF_ART_ON_NON_FRAME,
 ]
 
 ENUM_OPTIONS = [
@@ -225,6 +267,8 @@ class SamsungTVSmartOAuth2FlowHandler(
         self._ping_port = None
         self._error: str | None = None
         self._auth_method = AUTH_METHOD_PAT
+        # True while on the local-only form, so an error shows it again.
+        self._local_form = False
         self._oauth_data: dict | None = None
         self._reauth_entry: ConfigEntry | None = None
 
@@ -393,19 +437,26 @@ class SamsungTVSmartOAuth2FlowHandler(
                     return self.async_abort(reason="no_smartthings_integration")
                 return await self.async_step_st_integration()
 
+            elif self._auth_method == AUTH_METHOD_NONE:
+                return await self.async_step_local()
+
             else:  # PAT
                 return await self.async_step_manual()
 
-        # Build auth method options
-        auth_options = {}
+        # Build auth method options. Local only comes first: SmartThings is
+        # optional (WebSocket, IP Control and the quick-settings channel work
+        # without it) and its API now needs a paid plan, yet the first screen
+        # only offered SmartThings methods, so a new user believed a PAT was
+        # required. Local only was offered on reconfigure alone (#258).
+        auth_options = {AUTH_METHOD_NONE: "🏠 Local only (no SmartThings)"}
         if oauth_available:
-            auth_options[AUTH_METHOD_OAUTH] = "🔐 OAuth2 (Recommended)"
-        auth_options[AUTH_METHOD_PAT] = "🔑 Personal Access Token (PAT)"
+            auth_options[AUTH_METHOD_OAUTH] = "🔐 SmartThings OAuth2"
+        auth_options[AUTH_METHOD_PAT] = "🔑 SmartThings Personal Access Token (PAT)"
         if st_entries:
             auth_options[AUTH_METHOD_ST_ENTRY] = "🔗 Use SmartThings Integration"
 
-        # Default to OAuth if available, otherwise PAT
-        default_method = AUTH_METHOD_OAUTH if oauth_available else AUTH_METHOD_PAT
+        # Default to OAuth when the user set it up, otherwise local only.
+        default_method = AUTH_METHOD_OAUTH if oauth_available else AUTH_METHOD_NONE
 
         return self.async_show_form(
             step_id="user",
@@ -499,6 +550,39 @@ class SamsungTVSmartOAuth2FlowHandler(
             errors=errors if errors else None,
         )
 
+    async def async_step_local(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Set up a TV without SmartThings: local channels only."""
+        self._auth_method = AUTH_METHOD_NONE
+        self._local_form = True
+        if user_input is None:
+            return self._show_local_form()
+
+        self._user_data = user_input
+        ip_address = await self.hass.async_add_executor_job(
+            _get_ip, user_input[CONF_HOST]
+        )
+        if not ip_address:
+            return self._show_local_form(errors="invalid_host")
+
+        self._async_abort_entries_match({CONF_HOST: ip_address})
+
+        self._host = ip_address
+        self._name = user_input[CONF_NAME]
+        self._api_key = None
+        self._st_entry_unique_id = None
+
+        if user_input.get(CONF_USE_HA_NAME, False):
+            ha_conf = self.hass.config
+            if hasattr(ha_conf, "location_name"):
+                self._ws_name = ha_conf.location_name
+        if not self._ws_name:
+            self._ws_name = self._name
+
+        result = await self._try_connect()
+        return await self._manage_result(result, True)
+
     async def async_step_manual(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -534,9 +618,11 @@ class SamsungTVSmartOAuth2FlowHandler(
             self._st_entry_unique_id = st_entry_unique_id
 
         self._api_key = api_key
-        self._auth_method = (
-            AUTH_METHOD_ST_ENTRY if st_entry_unique_id else AUTH_METHOD_PAT
-        )
+        if st_entry_unique_id:
+            self._auth_method = AUTH_METHOD_ST_ENTRY
+        else:
+            # A PAT form left blank is a local-only entry, and is stored as one.
+            self._auth_method = AUTH_METHOD_PAT if api_key else AUTH_METHOD_NONE
 
         use_ha_name = user_input.get(CONF_USE_HA_NAME, False)
         if use_ha_name:
@@ -1077,6 +1163,10 @@ class SamsungTVSmartOAuth2FlowHandler(
         if not self._reauth_entry:
             return self.async_abort(reason="reauth_failed")
 
+        # A reconfigure from PAT / local only to OAuth also ends here; a plain
+        # token reauth of an OAuth entry finds its title already right.
+        if retitle := self._retitle(self._reauth_entry, AUTH_METHOD_OAUTH):
+            self.hass.config_entries.async_update_entry(self._reauth_entry, **retitle)
         update_shared_oauth_token(
             self.hass,
             self._reauth_entry,
@@ -1101,6 +1191,8 @@ class SamsungTVSmartOAuth2FlowHandler(
             if is_user_step:
                 if self._auth_method == AUTH_METHOD_OAUTH:
                     return await self.async_step_host()
+                if self._local_form:
+                    return self._show_local_form()
                 return self._show_manual_form()
             return await self.async_step_user()
 
@@ -1147,7 +1239,23 @@ class SamsungTVSmartOAuth2FlowHandler(
 
         # Update the entry data only; the update listener schedules the reload
         # (combining an in-flow reload with an update listener is deprecated).
-        return self.async_update_and_abort(entry, data_updates=updates)
+        retitle = (
+            self._retitle(entry, updates[CONF_AUTH_METHOD])
+            if CONF_AUTH_METHOD in updates
+            else {}
+        )
+        return self.async_update_and_abort(entry, data_updates=updates, **retitle)
+
+    @staticmethod
+    def _retitle(entry: ConfigEntry, auth_method: str) -> dict[str, str]:
+        """``title=`` for an auth change, when the title is still the generated one.
+
+        The title only feeds the integrations page: entity ids come from the
+        device name, and the reload fingerprint ignores the title, so a new
+        title neither renames an entity nor costs a reload (#409).
+        """
+        title = retitled_entry(entry.title, entry.data.get(CONF_NAME), auth_method)
+        return {"title": title} if title else {}
 
     def _apply_local_only_and_reload(self) -> ConfigFlowResult:
         """Strip every SmartThings/OAuth credential and reload local-only (#258).
@@ -1176,7 +1284,9 @@ class SamsungTVSmartOAuth2FlowHandler(
         data[CONF_AUTH_METHOD] = AUTH_METHOD_NONE
         # Force the reload even though the removed keys are the only change.
         data[CONF_RECONFIGURE_GENERATION] = uuid.uuid4().hex
-        return self.async_update_and_abort(entry, data=data)
+        return self.async_update_and_abort(
+            entry, data=data, **self._retitle(entry, AUTH_METHOD_NONE)
+        )
 
     @callback
     def _save_entry(self) -> ConfigFlowResult:
@@ -1236,6 +1346,26 @@ class SamsungTVSmartOAuth2FlowHandler(
     # =========================================================================
     # Form helpers
     # =========================================================================
+
+    @callback
+    def _show_local_form(self, errors: str | None = None) -> ConfigFlowResult:
+        """Show the local-only configuration form (no SmartThings fields)."""
+        base_err = errors or self._error
+        self._error = None
+        data = self._user_data or {}
+        return self.async_show_form(
+            step_id="local",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST, default=data.get(CONF_HOST, "")): str,
+                    vol.Required(CONF_NAME, default=data.get(CONF_NAME, "")): str,
+                    vol.Optional(
+                        CONF_USE_HA_NAME, default=data.get(CONF_USE_HA_NAME, False)
+                    ): bool,
+                }
+            ),
+            errors={CONF_BASE: base_err} if base_err else None,
+        )
 
     @callback
     def _show_manual_form(self, errors: str | None = None) -> ConfigFlowResult:
@@ -1396,6 +1526,13 @@ class OptionsFlowHandler(OptionsFlow):
             for key, values in config_entry.options.items()
             if key in [CONF_SYNC_TURN_OFF, CONF_SYNC_TURN_ON]
         }
+        # Kept apart like the advanced options: the basic form replaces
+        # _std_options wholesale, which dropped these on every save.
+        self._folder_opt = {
+            key: values
+            for key, values in config_entry.options.items()
+            if key in ART_FOLDER_OPTIONS
+        }
         self._app_list = self._std_options.get(CONF_APP_LIST)
         self._channel_list = self._std_options.get(CONF_CHANNEL_LIST)
         self._source_list = self._std_options.get(CONF_SOURCE_LIST)
@@ -1408,6 +1545,7 @@ class OptionsFlowHandler(OptionsFlow):
         """Save configuration options."""
         data.update(self._adv_options)
         data.update(self._sync_ent_opt)
+        data.update(self._folder_opt)
         entry_data = {k: v for k, v in data.items() if v is not None}
         for key, value in entry_data.items():
             if key in ENUM_OPTIONS:
@@ -1538,6 +1676,7 @@ class OptionsFlowHandler(OptionsFlow):
                 "init",
                 "adv_opt",
                 "art_identify",
+                "art_folder_sync",
                 "save_exit",
             ],
         )
@@ -1668,6 +1807,97 @@ class OptionsFlowHandler(OptionsFlow):
             data_schema=vol.Schema(schema),
         )
 
+    async def async_step_art_folder_sync(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure folder sync: mirror a folder of images to My Photos.
+
+        Stored in the options with the rest; applied live (no reload) when the
+        options are saved.
+        """
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            folder = (user_input.get(CONF_ART_FOLDER_PATH) or "").strip()
+            enabled = user_input.get(CONF_ART_FOLDER_SYNC, False)
+            if enabled and not folder:
+                errors[CONF_ART_FOLDER_PATH] = "folder_required"
+            elif enabled and not await self.hass.async_add_executor_job(
+                os.path.isdir, folder
+            ):
+                errors[CONF_ART_FOLDER_PATH] = "folder_not_found"
+            else:
+                self._folder_opt = {
+                    key: user_input[key]
+                    for key in ART_FOLDER_OPTIONS
+                    if key in user_input
+                }
+                self._folder_opt[CONF_ART_FOLDER_PATH] = folder
+                self._folder_opt[CONF_ART_FOLDER_INTERVAL] = int(
+                    user_input.get(
+                        CONF_ART_FOLDER_INTERVAL, DEFAULT_ART_FOLDER_INTERVAL
+                    )
+                )
+                return await self.async_step_menu()
+
+        opts = {**self._folder_opt, **(user_input or {})}
+        schema = {
+            vol.Required(
+                CONF_ART_FOLDER_SYNC,
+                default=opts.get(CONF_ART_FOLDER_SYNC, False),
+            ): bool,
+            vol.Optional(
+                CONF_ART_FOLDER_PATH,
+                default=opts.get(CONF_ART_FOLDER_PATH, ""),
+            ): TextSelector(),
+            vol.Required(
+                CONF_ART_FOLDER_MATTE,
+                default=opts.get(CONF_ART_FOLDER_MATTE, DEFAULT_ART_FOLDER_MATTE),
+            ): TextSelector(),
+            vol.Required(
+                CONF_ART_FOLDER_DELETE,
+                default=opts.get(CONF_ART_FOLDER_DELETE, DEFAULT_ART_FOLDER_DELETE),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=list(ART_FOLDER_DELETE_MODES),
+                    translation_key=CONF_ART_FOLDER_DELETE,
+                    mode=SelectSelectorMode.LIST,
+                )
+            ),
+            vol.Required(
+                CONF_ART_FOLDER_SLIDESHOW,
+                default=opts.get(
+                    CONF_ART_FOLDER_SLIDESHOW, DEFAULT_ART_FOLDER_SLIDESHOW
+                ),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=list(ART_FOLDER_SLIDESHOW_OPTIONS),
+                    translation_key=CONF_ART_FOLDER_SLIDESHOW,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(
+                CONF_ART_FOLDER_SHUFFLE,
+                default=opts.get(CONF_ART_FOLDER_SHUFFLE, True),
+            ): bool,
+            vol.Required(
+                CONF_ART_FOLDER_INTERVAL,
+                default=opts.get(CONF_ART_FOLDER_INTERVAL, DEFAULT_ART_FOLDER_INTERVAL),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=1,
+                    max=1440,
+                    step=1,
+                    unit_of_measurement="min",
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+        }
+        return self.async_show_form(
+            step_id="art_folder_sync",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+        )
+
     async def async_step_save_exit(self, _) -> ConfigFlowResult:
         """Handle save and exit flow."""
         return self._save_entry(data=self._std_options)
@@ -1767,15 +1997,62 @@ class OptionsFlowHandler(OptionsFlow):
     async def async_step_adv_opt(self, user_input=None) -> ConfigFlowResult:
         """Handle advanced options flow."""
         if user_input is not None:
-            self._adv_options = user_input
+            apps = _validate_rest_app_list(user_input.get(CONF_REST_APP_LIST, {}))
+            if apps is None:
+                return self._async_adv_opt_form(
+                    errors={CONF_REST_APP_LIST: "invalid_rest_app_list"},
+                    user_input=user_input,
+                )
+            self._adv_options = {**user_input, CONF_REST_APP_LIST: apps}
             return await self.async_step_menu()
         return self._async_adv_opt_form()
 
+    def _live_source_names(self) -> list[str]:
+        """The source_list this entry's media player currently publishes.
+
+        That attribute is sources + apps + channels, which is exactly the set
+        async_select_source accepts, and it is what the user sees in the UI.
+        """
+        for entity_id in _async_get_entry_entities(self.hass, self._entry_id):
+            if not entity_id.startswith(f"{MP_DOMAIN}."):
+                continue
+            state = self.hass.states.get(entity_id)
+            names = state.attributes.get("source_list") if state else None
+            if names:
+                return sorted(str(name) for name in names)
+        return []
+
+    def _art_exit_source_selector(self) -> SelectSelector | TextSelector:
+        """Sources and apps to pick from, or a free text field.
+
+        The CONFIGURED lists are usually empty: a source list left blank is
+        discovered from SmartThings at runtime and never written back to the
+        options. So this offered a bare text box to exactly the users who most
+        need the list, and a KEY typed here in place of a source NAME passes
+        the form and only fails later at the TV — reported on a QE55LS03D,
+        where `KEY_HDMI3` in this field logged "Unsupported source" and the
+        panel went nowhere. Fall back to what the media player publishes.
+        """
+        names = sorted({*(self._source_list or {}), *(self._app_list or {})})
+        if not names:
+            names = self._live_source_names()
+        if not names:
+            return TextSelector()
+        return SelectSelector(
+            SelectSelectorConfig(
+                options=names,
+                custom_value=True,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        )
+
     @callback
-    def _async_adv_opt_form(self) -> ConfigFlowResult:
+    def _async_adv_opt_form(self, errors=None, user_input=None) -> ConfigFlowResult:
         """Return configuration form for advanced options."""
         select_entities = EntitySelectorConfig(domain=BS_DOMAIN)
-        options = _validate_options(self._adv_options)
+        options = _validate_options(
+            user_input if user_input is not None else self._adv_options
+        )
 
         data_schema = vol.Schema(
             {
@@ -1785,6 +2062,20 @@ class OptionsFlowHandler(OptionsFlow):
                         CONF_APP_LAUNCH_METHOD, str(AppLaunchMethod.Standard.value)
                     ),
                 ): SelectSelector(_dict_to_select(APP_LAUNCH_METHODS)),
+                vol.Optional(
+                    CONF_REST_APP_LIST,
+                    description={
+                        "suggested_value": options.get(
+                            CONF_REST_APP_LIST, DEFAULT_REST_APP_LIST
+                        )
+                    },
+                ): ObjectSelector(),
+                vol.Required(
+                    CONF_REST_APP_POLL_INTERVAL,
+                    default=options.get(
+                        CONF_REST_APP_POLL_INTERVAL, DEFAULT_REST_APP_POLL_INTERVAL
+                    ),
+                ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
                 vol.Required(
                     CONF_WOL_REPEAT,
                     default=min(options.get(CONF_WOL_REPEAT, 1), MAX_WOL_REPEAT),
@@ -1798,6 +2089,19 @@ class OptionsFlowHandler(OptionsFlow):
                         "suggested_value": options.get(CONF_EXT_POWER_ENTITY, "")
                     },
                 ): EntitySelector(select_entities),
+                vol.Optional(
+                    CONF_EXTERNAL_AUDIO_ENTITY,
+                    description={
+                        "suggested_value": options.get(CONF_EXTERNAL_AUDIO_ENTITY, "")
+                    },
+                ): EntitySelector(
+                    EntitySelectorConfig(
+                        domain=MP_DOMAIN,
+                        exclude_entities=_async_get_entry_entities(
+                            self.hass, self._entry_id
+                        ),
+                    )
+                ),
                 vol.Required(
                     CONF_USE_MUTE_CHECK,
                     default=options.get(CONF_USE_MUTE_CHECK, False),
@@ -1810,6 +2114,22 @@ class OptionsFlowHandler(OptionsFlow):
                     CONF_TOGGLE_ART_MODE,
                     default=options.get(CONF_TOGGLE_ART_MODE, False),
                 ): bool,
+                vol.Required(
+                    CONF_REPORT_ART_MODE_AS_OFF,
+                    default=options.get(
+                        CONF_REPORT_ART_MODE_AS_OFF, DEFAULT_REPORT_ART_MODE_AS_OFF
+                    ),
+                ): bool,
+                vol.Required(
+                    CONF_ART_ON_NON_FRAME,
+                    default=options.get(CONF_ART_ON_NON_FRAME, False),
+                ): bool,
+                vol.Optional(
+                    CONF_ART_EXIT_SOURCE,
+                    description={
+                        "suggested_value": options.get(CONF_ART_EXIT_SOURCE, "")
+                    },
+                ): self._art_exit_source_selector(),
                 vol.Required(
                     CONF_CONTENT_LIST_INTERVAL,
                     default=options.get(
@@ -1829,9 +2149,28 @@ class OptionsFlowHandler(OptionsFlow):
                     ),
                 ): vol.All(
                     vol.Coerce(int),
+                    # 0 = ask SmartThings only at power-on (#490); 1..MIN-1 is
+                    # raised to MIN where the value is read
+                    # (clamp_st_poll_on_interval).
                     vol.Clamp(
-                        min=MIN_ST_POLL_ON_INTERVAL,
+                        min=ST_POLL_ON_DISABLED,
                         max=MAX_ST_POLL_ON_INTERVAL,
+                    ),
+                ),
+                # 0 = do not poll SmartThings while the TV is off (#487). The
+                # form accepts 0..MAX so it stays a plain serialisable number
+                # field; 1..MIN-1 is raised to MIN where the value is read
+                # (clamp_st_poll_off_interval).
+                vol.Required(
+                    CONF_ST_POLL_OFF_INTERVAL,
+                    default=options.get(
+                        CONF_ST_POLL_OFF_INTERVAL, DEFAULT_ST_POLL_OFF_INTERVAL
+                    ),
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Clamp(
+                        min=ST_POLL_OFF_DISABLED,
+                        max=MAX_ST_POLL_OFF_INTERVAL,
                     ),
                 ),
                 vol.Required(
@@ -1849,7 +2188,9 @@ class OptionsFlowHandler(OptionsFlow):
                 ),
             }
         )
-        return self.async_show_form(step_id="adv_opt", data_schema=data_schema)
+        return self.async_show_form(
+            step_id="adv_opt", data_schema=data_schema, errors=errors
+        )
 
 
 # =========================================================================
@@ -1869,6 +2210,28 @@ def _validate_options(options: dict) -> dict:
         else:
             valid_options[opt_key] = opt_val
     return valid_options
+
+
+def _validate_rest_app_list(value: Any) -> dict[str, str] | None:
+    """Reject app IDs that cannot be used as REST path components."""
+    if not isinstance(value, dict):
+        return None
+    apps = {}
+    seen_ids = set()
+    for name, app_id in value.items():
+        if not isinstance(name, str) or not isinstance(app_id, str):
+            return None
+        name, app_id = name.strip(), app_id.strip()
+        if (
+            not name
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", app_id)
+            or name in apps
+            or app_id in seen_ids
+        ):
+            return None
+        apps[name] = app_id
+        seen_ids.add(app_id)
+    return apps
 
 
 def _validate_tv_list(input_list: dict[str, Any]) -> dict[str, str] | None:

@@ -40,6 +40,12 @@ DATA_CFG_YAML = "cfg_yaml"
 DATA_OPTIONS = "options"
 DATA_ENTRY_DATA = "entry_data"  # Snapshot of entry.data to detect data changes
 DATA_ART_API = "art_api"  # Shared Frame Art API instance
+# Set once IP Control's Art Mode reading has been seen contradicting the TV's
+# own art_mode_changed broadcast (#466): Art Mode is then read from the Art
+# channel for this TV until the entry reloads. See media_player.
+DATA_IP_ART_UNRELIABLE = "ip_art_unreliable"
+DATA_MOBILEBFF = "mobilebff"  # Shared quick-settings channel (api/mobilebff.py)
+DATA_ST_POWER = "st_power"  # SmartThings power coordinator, for diagnostics
 DATA_ART_CACHE = "art_cache"  # Shared ArtIdentifyCache instance (per entry)
 DATA_IP_CONTROL_STATE_COORDINATOR = "ip_control_state_coordinator"
 CONF_IS_FRAME_TV = "is_frame_tv"  # Persisted flag: TV confirmed as Frame TV
@@ -70,11 +76,41 @@ MAX_CONTENT_LIST_INTERVAL = 3600
 # volume, mute) and keep polling every SCAN_INTERVAL; SmartThings is only
 # hit for cloud-only data (channel name, picture mode, sound mode, power
 # metering) at this slower cadence to cut cloud API usage. While the TV is
-# OFF, SmartThings is throttled to ST_POLL_OFF_INTERVAL regardless.
+# OFF, CONF_ST_POLL_OFF_INTERVAL applies instead.
+# 0 = no periodic poll while on (#490): SmartThings is then asked only at
+# power-on (the local wake edge), which keeps the source and picture/sound
+# mode lists and values correct for a handful of calls a day; the ~1/min
+# refresh command is skipped too. A change made with the remote or another app
+# while the TV is on then shows up at the next power-on. Any other value is
+# clamped to MIN..MAX.
 CONF_ST_POLL_ON_INTERVAL = "st_poll_on_interval"
 DEFAULT_ST_POLL_ON_INTERVAL = 30
 MIN_ST_POLL_ON_INTERVAL = 5
 MAX_ST_POLL_ON_INTERVAL = 600
+ST_POLL_ON_DISABLED = 0
+# At an on-interval of 0, a power-on read that failed is retried after
+# ST_POLL_ON_RETRY seconds, doubling with every further failure up to
+# ST_POLL_ON_RETRY_MAX, until one succeeds — so a cloud that keeps failing
+# costs a few calls an hour, not one every 30 s.
+ST_POLL_ON_RETRY = DEFAULT_ST_POLL_ON_INTERVAL
+ST_POLL_ON_RETRY_MAX = 600
+
+
+def st_poll_on_retry_delay(failures: int) -> int:
+    """Seconds before the next power-on read after `failures` failed ones."""
+    if failures <= 1:
+        return ST_POLL_ON_RETRY
+    return min(ST_POLL_ON_RETRY_MAX, ST_POLL_ON_RETRY * 2 ** (failures - 1))
+
+
+def clamp_st_poll_on_interval(value) -> int:
+    """Normalise a st_poll_on_interval: 0 stays 0, anything else MIN..MAX."""
+    value = int(value)
+    if value <= ST_POLL_ON_DISABLED:
+        return ST_POLL_ON_DISABLED
+    return max(MIN_ST_POLL_ON_INTERVAL, min(MAX_ST_POLL_ON_INTERVAL, value))
+
+
 # IP Control (local JSON-RPC) poll cadence (seconds) for the read-only state
 # sensors: speaker, volume, mute, picture size/mode, sound mode, input source
 # and — when the tuner is the active input — the local channel number. This is
@@ -89,10 +125,28 @@ DEFAULT_IP_CONTROL_POLL_INTERVAL = 10
 MIN_IP_CONTROL_POLL_INTERVAL = 5
 MAX_IP_CONTROL_POLL_INTERVAL = 600
 
-# Fixed SmartThings poll cadence (seconds) while the TV is OFF. A short
-# keepalive so a power-on is still picked up from the cloud as a backup to
-# the local WebSocket, without hammering the API during standby.
-ST_POLL_OFF_INTERVAL = 30
+# SmartThings poll cadence (seconds) while the TV is OFF — which, for Home
+# Assistant, includes a Frame showing art. A keepalive so a power-on is still
+# picked up from the cloud as a backup to the local WebSocket; the WebSocket
+# wake edge already forces an immediate poll, so the keepalive is only that
+# backup. It used to be a fixed 30 s, which under Samsung's paid API plans is
+# 2,880 calls/day (~86,000/month) per TV in standby alone (issue #487).
+# 0 = never poll SmartThings while the TV is off (relies on local power
+# detection). Any other value is clamped to MIN..MAX.
+CONF_ST_POLL_OFF_INTERVAL = "st_poll_off_interval"
+DEFAULT_ST_POLL_OFF_INTERVAL = 300
+MIN_ST_POLL_OFF_INTERVAL = 30
+MAX_ST_POLL_OFF_INTERVAL = 3600
+ST_POLL_OFF_DISABLED = 0
+
+
+def clamp_st_poll_off_interval(value) -> int:
+    """Normalise a st_poll_off_interval: 0 stays 0, anything else MIN..MAX."""
+    value = int(value)
+    if value <= ST_POLL_OFF_DISABLED:
+        return ST_POLL_OFF_DISABLED
+    return max(MIN_ST_POLL_OFF_INTERVAL, min(MAX_ST_POLL_OFF_INTERVAL, value))
+
 
 # Persisted (entry.data): which SmartThings capability was VERIFIED to actually
 # actuate the panel for setPictureMode ("custom.picturemode" or
@@ -120,6 +174,30 @@ CONF_ART_LLM_MODEL = "art_llm_model"
 CONF_ART_IDENTIFY_PERSONAL = "art_identify_personal"
 
 ART_LLM_PROVIDERS = ("anthropic", "openai", "gemini")
+
+# Folder sync (opt-in): mirror a folder of images to My Photos.
+CONF_ART_FOLDER_SYNC = "art_folder_sync"
+CONF_ART_FOLDER_PATH = "art_folder_path"
+CONF_ART_FOLDER_MATTE = "art_folder_matte"
+CONF_ART_FOLDER_DELETE = "art_folder_delete"
+CONF_ART_FOLDER_SLIDESHOW = "art_folder_slideshow"
+CONF_ART_FOLDER_SHUFFLE = "art_folder_shuffle"
+CONF_ART_FOLDER_INTERVAL = "art_folder_interval"
+DEFAULT_ART_FOLDER_MATTE = "none"
+DEFAULT_ART_FOLDER_DELETE = "synced"
+DEFAULT_ART_FOLDER_SLIDESHOW = "keep"
+DEFAULT_ART_FOLDER_INTERVAL = 5
+ART_FOLDER_DELETE_MODES = ("synced", "all")
+ART_FOLDER_SLIDESHOW_OPTIONS = ("keep", "3min", "15min", "1h", "12h", "1d", "7d")
+ART_FOLDER_OPTIONS = (
+    CONF_ART_FOLDER_SYNC,
+    CONF_ART_FOLDER_PATH,
+    CONF_ART_FOLDER_MATTE,
+    CONF_ART_FOLDER_DELETE,
+    CONF_ART_FOLDER_SLIDESHOW,
+    CONF_ART_FOLDER_SHUFFLE,
+    CONF_ART_FOLDER_INTERVAL,
+)
 DEFAULT_ART_LLM_PROVIDER = "anthropic"
 # Last-resort defaults, used ONLY when the provider's model list cannot be
 # read (no key yet, or the API is unreachable). The real default is picked
@@ -154,12 +232,17 @@ ATTR_DEVICE_OS = "device_os"
 CONF_APP_LAUNCH_METHOD = "app_launch_method"
 CONF_APP_LIST = "app_list"
 CONF_APP_LOAD_METHOD = "app_load_method"
+CONF_REST_APP_LIST = "rest_app_list"
+DEFAULT_REST_APP_LIST: dict[str, str] = {}
+CONF_REST_APP_POLL_INTERVAL = "rest_app_poll_interval"
+DEFAULT_REST_APP_POLL_INTERVAL = 30
 CONF_CHANNEL_LIST = "channel_list"
 CONF_DEVICE_MODEL = "device_model"
 CONF_DEVICE_NAME = "device_name"
 CONF_DEVICE_OS = "device_os"
 CONF_DUMP_APPS = "dump_apps"
 CONF_EXT_POWER_ENTITY = "ext_power_entity"
+CONF_EXTERNAL_AUDIO_ENTITY = "external_audio_entity"
 CONF_LOAD_ALL_APPS = "load_all_apps"
 CONF_LOGO_OPTION = "logo_option"
 CONF_PING_PORT = "ping_port"
@@ -177,11 +260,25 @@ CONF_REST_PORT = "rest_port"
 # remote channel's correct 8002, forcing an 8001 -> 8002 re-heal on every
 # restart (observed on 192.168.1.161). Falls back to CONF_PORT when unset.
 CONF_ART_PORT = "art_port"
+# Source (input or app name) to switch to after Art Mode is turned off from
+# Home Assistant. Empty: the TV goes back to its last source, as it always did.
+CONF_ART_EXIT_SOURCE = "art_exit_source"
 CONF_SHOW_CHANNEL_NR = "show_channel_number"
 CONF_SOURCE_LIST = "source_list"
 CONF_SYNC_TURN_OFF = "sync_turn_off"
 CONF_SYNC_TURN_ON = "sync_turn_on"
 CONF_TOGGLE_ART_MODE = "toggle_art_mode"
+CONF_REPORT_ART_MODE_AS_OFF = "report_art_mode_as_off"
+DEFAULT_REPORT_ART_MODE_AS_OFF = False
+# Advanced option: enable the art features on a TV whose REST device info says
+# FrameTVSupport "false" but whose art-app channel answers (2026 Micro RGB
+# MRN75R95HAFXZA, api_version 6.0.0.0). Off by default.
+CONF_ART_ON_NON_FRAME = "art_on_non_frame"
+# CONF_IS_FRAME_TV value when the art-app probe, not the REST flag, confirmed
+# the art support. Truthy like True for every reader; __init__.py uses it to
+# drop the flag again when the option is turned off, leaving a Frame's own
+# True alone, and to seed the shared art client with the confirmation.
+IS_FRAME_TV_ART_APP = "art_app"
 CONF_USE_LOCAL_LOGO = "use_local_logo"
 CONF_USE_MUTE_CHECK = "use_mute_check"
 CONF_USE_ST_CHANNEL_INFO = "use_st_channel_info"
@@ -254,6 +351,41 @@ AUTH_METHOD_ST_ENTRY = "st_entry"
 # reconfigure strips every SmartThings/OAuth credential from the entry (#258).
 AUTH_METHOD_NONE = "none"
 
+# The entry title the config flow gives a new entry carries the way it reaches
+# SmartThings: "<name> (OAuth)", "<name> (SmartThings)", or the bare name when
+# there is no cloud credential. A reconfigure that changes the auth method used
+# to leave that suffix behind, so an entry switched to local only kept reading
+# "(OAuth)" (#409).
+_AUTH_TITLE_SUFFIX = {
+    AUTH_METHOD_OAUTH: " (OAuth)",
+    AUTH_METHOD_PAT: " (SmartThings)",
+    AUTH_METHOD_ST_ENTRY: " (SmartThings)",
+}
+
+
+def auto_entry_title(name: str, auth_method: str | None) -> str:
+    """The title the config flow gives an entry for this name and auth method."""
+    return name + _AUTH_TITLE_SUFFIX.get(auth_method or "", "")
+
+
+def retitled_entry(
+    current: str, name: str | None, auth_method: str | None
+) -> str | None:
+    """The new title after an auth change, or None to leave the title alone.
+
+    Only a title that is still one the flow generated for this name is
+    rewritten: Home Assistant lets the user rename an entry, and a name they
+    chose must survive a reconfigure. None also when nothing would change.
+    """
+    if not name:
+        return None
+    generated = {name, *(name + suffix for suffix in _AUTH_TITLE_SUFFIX.values())}
+    if current not in generated:
+        return None
+    title = auto_entry_title(name, auth_method)
+    return None if title == current else title
+
+
 # obsolete
 CONF_UPDATE_METHOD = "update_method"
 CONF_UPDATE_CUSTOM_PING_URL = "update_custom_ping_url"
@@ -294,6 +426,7 @@ SERVICE_ART_IDENTIFY = "art_identify"
 SERVICE_ART_SELECT_IMAGE = "art_select_image"
 SERVICE_ART_UPLOAD = "art_upload"
 SERVICE_ART_UPLOAD_BATCH = "art_upload_batch"
+SERVICE_ART_FOLDER_SYNC = "art_folder_sync"
 SERVICE_ART_DELETE = "art_delete"
 SERVICE_ART_GET_THUMBNAIL = "art_get_thumbnail"
 SERVICE_ART_GET_THUMBNAILS_BATCH = "art_get_thumbnails_batch"
@@ -308,11 +441,23 @@ SERVICE_ART_GET_MATTE_LIST = "art_get_matte_list"
 SERVICE_ART_SET_FAVOURITE = "art_set_favourite"
 SERVICE_ART_SET_SLIDESHOW = "art_set_slideshow"
 SERVICE_ART_SET_AUTO_ROTATION = "art_set_auto_rotation"
+SERVICE_ART_GET_DEVICE_INFO = "art_get_device_info"
+SERVICE_ART_SET_PICTURE_MODE = "art_set_picture_mode"
+SERVICE_ART_RESTART_APP = "art_restart_app"
+SERVICE_ART_RECOVER = "art_recover"
+
+# Tizen app id of the built-in Art Mode app. The art API has no reset verb —
+# its only reset is reset_brightness — but Art Mode is an ordinary Tizen app,
+# so stopping and relaunching it is the software equivalent of the power cycle
+# that unwedges a Frame whose art app has stopped answering (#326, #337).
+ART_APP_ID = "org.tizen.art-app"
+
 SERVICE_SEND_TEXT = "send_text"
 
 # Frame Art Service Attributes
 ATTR_CONTENT_ID = "content_id"
 ATTR_CATEGORY_ID = "category_id"
+ATTR_SUB_CATEGORY_ID = "sub_category_id"
 ATTR_FILE_PATH = "file_path"
 ATTR_FILE_TYPE = "file_type"
 ATTR_TEXT = "text"
@@ -322,12 +467,22 @@ ATTR_FILTER_ID = "filter_id"
 ATTR_BRIGHTNESS = "brightness"
 ATTR_COLOR_TEMPERATURE = "color_temperature"
 ATTR_SHOW = "show"
+ATTR_WAKE = "wake"
 ATTR_DURATION = "duration"
 ATTR_SHUFFLE = "shuffle"
 ATTR_ENABLED = "enabled"
 ATTR_STATUS = "status"
+ATTR_DELAY = "delay"
+ATTR_ART_PICTURE_MODE = "art_picture_mode"
 
 SIGNAL_CONFIG_ENTITY = f"{DOMAIN}_config"
+# Sent by the Art Mode switch, suffixed with the entry id, once it has turned
+# Art Mode off: the media player then applies CONF_ART_EXIT_SOURCE.
+SIGNAL_ART_EXITED = f"{DOMAIN}_art_exited"
+# Sent by the Art Mode switch while it waits for a TV that answers on the
+# network but still reads as off: the media player re-sends its configured
+# wake, never KEY_POWER (#319).
+SIGNAL_WAKE_NUDGE = f"{DOMAIN}_wake_nudge"
 
 STD_APP_LIST = {
     "org.tizen.browser": {

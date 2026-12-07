@@ -37,6 +37,10 @@ Frame Art Mode allows you to:
 ### Hardware
 - Samsung Frame TV (2018+ models)
 - Tested on: QE55LS03D (2024), QE55LS03B (2023), QE55LS03A (2022)
+- A non-Frame set that runs the art app: tested on a 2026 Micro RGB
+  (MRN75R95HAFXZA, art api_version 6.0.0.0) with **Frame Art on a non-Frame TV**
+  enabled in the advanced options (no motion or brightness sensor on that set);
+  see the README section of that name
 
 ### Software
 - Home Assistant 2024.1+
@@ -70,11 +74,9 @@ Main Frame Art sensor with current status and artwork information.
 |-----------|-------------|
 | `current_content_id` | Currently displayed artwork ID |
 | `current_matte_id` | Current matte style (e.g., `shadowbox_polar`) |
-| `current_thumbnail_url` | URL to current artwork thumbnail |
+| `current_thumbnail_url` | URL of the current artwork's thumbnail, served privately by the integration (changes with the picture) |
 | `artwork_count` | Total number of available artworks |
 | `slideshow_status` | Slideshow active status |
-| `entry_id` | This TV's config-entry ID (used in the per-TV thumbnail path) |
-| `thumbnail_folder` | Ready-to-use `/local/frame_art/{entry_id}` base path |
 
 ### Sensors: `sensor.samsung_*_personal` / `_store` / `_other`
 
@@ -83,11 +85,20 @@ subdirectory under the per-TV folder. No manual configuration needed.
 
 **State:** folder size in MB (icon `mdi:folder-image`)
 
-**Attributes:** `path`, `filter`, `number_of_files`, `bytes`, `file_list`
+**Attributes:** `path`, `filter`, `number_of_files`, `bytes`, `file_list`,
+`file_urls`
 
-The `file_list` attribute is consumed directly by the bundled gallery card's
-`folder_sensor` option, so you can build galleries without declaring any manual
-`folder` platform sensor. See the [Frame Art Gallery guide](Frame_Art_Gallery.md).
+`file_list` holds the file paths, as a core `folder` sensor does; `file_urls`
+(9.6.0+) gives the URL of each file, in the same order. The bundled gallery
+card's `folder_sensor` option uses both, so you can build galleries without
+declaring any `folder` platform sensor. See the
+[Frame Art Gallery guide](Frame_Art_Gallery.md).
+
+### Camera: `camera.samsung_*_current_artwork`
+
+**Auto-created in 9.6.0** for each Frame TV: the artwork on screen, served by
+Home Assistant's camera proxy. Use it in picture cards, notifications and
+HomeKit — see [Show the current artwork on a dashboard](#show-the-current-artwork-on-a-dashboard).
 
 ### Sensor: `sensor.samsung_*_illuminance`
 
@@ -390,11 +401,38 @@ Configure artwork slideshow.
 |-----------|------|----------|---------|-------------|
 | `duration` | string | Yes | - | Rotation interval |
 | `shuffle` | boolean | No | `true` | Randomize order |
-| `category_id` | integer | No | `2` | Category (2=Personal, 4=Favorites) |
+| `category_id` | integer or string | No | `2` | My Collection number (2=My Photos, 4=Favourites, 8=Purchased/Store), or a full Art-app category id for an Art Store collection |
+| `sub_category_id` | string | No | - | Passed through as the Art app's `sub_category_id`. Not needed on a 2025 Frame (pass the full collection id as `category_id`) |
 
-**Duration Options:** `3min`, `15min`, `1h`, `12h`, `1d`, `7d` — or any integer
-number of minutes (e.g. `30`, `180`). Some models reject durations outside a
-supported set; rejections are logged rather than failing silently.
+**Duration Options:** `3min`, `15min`, `1h`, `12h`, `1d`, `7d`, `off` — or any
+integer number of minutes (e.g. `30`, `180`; `0` also stops it). Some models
+reject durations outside a supported set.
+
+The response reports what the TV says **after** the write (`status`: `value`,
+`category_id`, `sub_category_id`, `type`), and an `error` when the TV did not
+acknowledge the request — so a source the TV accepted but does not play shows
+up instead of a bare `success: true`.
+
+**Playing an Art Store collection ("Display All" from HA).** Pass the
+collection's full id as `category_id` — the `current_category_id` attribute of
+the Frame Art sensor while one of its works is on screen (e.g. after starting it
+once from the TV: Art Store → collection → *Display All*):
+
+```yaml
+action: samsungtv_smart.art_set_slideshow
+target:
+  entity_id: media_player.samsung_frame
+data:
+  duration: "15min"
+  category_id: "STORE22_C0003_SC_477"
+```
+
+Verified on a 2025 Frame (QE43LS03FAUXXH): the TV confirmed
+`category_id: STORE22_C0003_SC_477`, `type: shuffleslideshow` in the read-back
+and moved on to a new work from that collection one interval later. Splitting
+the same id into `category_id: STORE22_C0003` + `sub_category_id:
+STORE22_C0003_SC_477` was acknowledged but read back empty and never played.
+`sub_category_id` is still passed through for firmwares that want it.
 
 ```yaml
 service: samsungtv_smart.art_set_slideshow
@@ -561,10 +599,11 @@ data:
 
 ### Storage Locations
 
-Thumbnails are saved to organized directories:
+Thumbnails are saved to a **per-TV** directory keyed by the config-entry ID,
+which the integration creates for you:
 
 ```
-/config/www/frame_art/
+/config/.storage/samsungtv_smart/frame_art/<entry_id>/
 ├── current.jpg          # Currently displayed artwork
 ├── personal/            # User-uploaded images (MY_F*)
 │   ├── MY_F0001.jpg
@@ -575,42 +614,78 @@ Thumbnails are saved to organized directories:
 └── other/               # Other content types
 ```
 
-**Access URLs:**
-- Current: `/local/frame_art/current.jpg`
-- Store: `/local/frame_art/store/SAM-S1234567.jpg`
-- Personal: `/local/frame_art/personal/MY_F0001.jpg`
+> **Changed in 9.6.0.** Up to 9.5.x this was `/config/www/frame_art/<entry_id>/`.
+> Home Assistant serves `www` at `/local/` **without login**, so anyone who
+> reached your Home Assistant could download your own photos. Existing files are
+> moved on the first start of 9.6.0. `/local/frame_art/...` URLs no longer work.
+> See [RELEASE_NOTES_9.6.0.md](RELEASE_NOTES_9.6.0.md) for what to update.
 
-### Local File Entity (Optional)
+**Finding your `<entry_id>`:** in **Developer Tools → Template**, enter
+`{{ state_attr('sensor.<tv_name>_store', 'path') }}`. The id is the folder name
+after `frame_art/`, and looks like `01KVZ1PYM5B1K2Q1YJWC22K929`. You rarely need
+it: the integration publishes ready-to-use URLs.
 
-The **Local File** integration lets you expose `current.jpg` as a camera entity in Home Assistant, which can then be used in dashboards or automations.
+**Access URLs.** Dashboards reach the files through the integration's endpoint,
+`/api/samsungtv_smart/art/<entry_id>/<file>?token=…`. The token is random, one
+per TV, and changes at each restart, so **do not type these URLs by hand**: use
+the ones the integration gives you.
+- The artwork on screen: `current_thumbnail_url` on `sensor.<tv_name>_frame_art`.
+- Each thumbnail: `file_urls` on `sensor.<tv_name>_personal`, `_store`,
+  `_other`, in the same order as `file_list`.
+- One artwork: `thumbnail_url` in the response of `art_get_thumbnail`.
 
-To set it up, go to **Settings → Devices & Services → Add Integration → Local File** and configure it with:
+A request that is logged in to Home Assistant needs no token.
 
-| Field | Value |
-|-------|-------|
-| File path | `/config/www/frame_art/current.jpg` |
+### Show the current artwork on a dashboard
 
-This creates a `camera.frame_art_thumbnail` entity (name is yours to choose) that always shows the currently displayed artwork thumbnail. Useful for Lovelace cards that expect a camera entity rather than a URL.
-
-> **Note:** The file must exist before the entity is created. Run `art_get_thumbnails_batch` at least once first, or ensure your sync automation has run.
-
-### Folder Sensor Setup
-
-Create folder sensors to monitor thumbnails:
+Use the integration's camera, `camera.<tv_name>_current_artwork`. It is created
+for every Frame, and it refreshes on its own when the artwork changes. A plain
+Picture card on a fixed URL would look stuck.
 
 ```yaml
-# configuration.yaml
-sensor:
-  - platform: folder
-    folder: /config/www/frame_art/personal
-    filter: "*.jpg"
-    scan_interval: 30
-  
-  - platform: folder
-    folder: /config/www/frame_art/store
-    filter: "*.jpg"
-    scan_interval: 30
+type: picture-entity
+entity: camera.<tv_name>_current_artwork
+camera_view: auto
+show_name: false
+show_state: false
 ```
+
+or, with buttons over it:
+
+```yaml
+type: picture-glance
+title: Currently displayed
+camera_image: camera.<tv_name>_current_artwork
+camera_view: auto
+fit_mode: cover
+entities: []
+```
+
+The camera works in notifications too
+(`image: /api/camera_proxy/camera.<tv_name>_current_artwork`) and in HomeKit.
+
+> **A Local File or Generic Camera you made before 9.6.0** points at the old
+> `www` file and shows nothing now. **Settings → Repairs** names it. Switch to
+> `camera.<tv_name>_current_artwork`, or, for a Local File camera, change its
+> file path to
+> `/config/.storage/samsungtv_smart/frame_art/<entry_id>/current.jpg`.
+
+### Folder Sensors
+
+The integration registers `sensor.<tv_name>_personal`, `…_store` and `…_other`
+for each Frame, so you do not need to declare any `folder` sensor yourself:
+point the gallery card's `folder_sensor` at one of those.
+
+> **Before 9.6.0** some setups declared core `folder` sensors
+> (`platform: folder`) on `/config/www/frame_art/<entry_id>/...`. That folder is
+> gone. Remove them and use the integration's sensors, which have the same
+> attributes plus `file_urls`.
+>
+> A **Folder Watcher** (set up in the UI) on that folder cannot be pointed
+> elsewhere: delete it, and add it again under
+> `/config/.storage/samsungtv_smart/frame_art/` only if an automation needs it
+> (that path must be in `allowlist_external_dirs`). **Settings → Repairs** names
+> such watchers since 9.6.2.
 
 ---
 

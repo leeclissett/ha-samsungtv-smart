@@ -13,7 +13,6 @@ import time
 from weakref import WeakValueDictionary
 
 from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
-import async_timeout
 import voluptuous as vol
 from websocket import WebSocketException
 
@@ -50,6 +49,11 @@ from homeassistant.helpers.typing import ConfigType
 from .api.art import SamsungTVAsyncArt
 from .api.samsungws import ConnectionFailure, Ping, SamsungTVWS
 from .api.smartthings import SmartThingsTV
+from .art_files import (
+    async_check_legacy_art_cameras,
+    async_check_legacy_art_folder_watchers,
+    migrate_legacy_art,
+)
 from .const import (
     ATTR_DEVICE_MAC,
     ATTR_DEVICE_MODEL,
@@ -62,6 +66,7 @@ from .const import (
     CONF_ART_LLM_API_KEY,
     CONF_ART_LLM_MODEL,
     CONF_ART_LLM_PROVIDER,
+    CONF_ART_ON_NON_FRAME,
     CONF_ART_PORT,
     CONF_ART_VISION_API_KEY,
     CONF_AUTH_METHOD,
@@ -101,6 +106,7 @@ from .const import (
     DEFAULT_SOURCE_LIST,
     DEFAULT_TIMEOUT,
     DOMAIN,
+    IS_FRAME_TV_ART_APP,
     LOCAL_LOGO_PATH,
     MIN_HA_MAJ_VER,
     MIN_HA_MIN_VER,
@@ -137,6 +143,7 @@ SAMSMART_PLATFORM = [
     Platform.SELECT,
     Platform.NUMBER,
     Platform.BUTTON,
+    Platform.CAMERA,
 ]
 
 SAMSMART_SCHEMA = {
@@ -570,6 +577,90 @@ def get_smartthings_api_key(hass: HomeAssistant, st_unique_id: str) -> str | Non
     return None
 
 
+# Do not try to renew the SmartThings integration's token more often than this
+# after a renewal failed, so a dead refresh token is not retried on every poll.
+ST_ENTRY_REFRESH_RETRY_DELAY = 300
+# Start checking this many seconds before the token expires. OAuth2Session
+# itself renews only within CLOCK_OUT_OF_SYNC_MAX_SEC (20 s) of expiry, so the
+# renewal happens in the last 20 s or right after the token expired.
+ST_ENTRY_REFRESH_MARGIN = 60
+_st_entry_refresh_retry_at: dict[str, float] = {}
+# One renewal at a time per SmartThings entry. OAuth2Session holds its lock per
+# instance, and the media player, sensors and switches each create their own,
+# so without this they could all renew with the same refresh token at once.
+_st_entry_refresh_locks: dict[str, asyncio.Lock] = {}
+
+
+def _st_entry_needs_refresh(entry: ConfigEntry) -> bool:
+    """Return True if the SmartThings entry's token should be renewed now."""
+    token = entry.data.get(CONF_TOKEN)
+    return bool(
+        isinstance(token, dict)
+        and token.get("refresh_token")
+        and (expires_at := token.get("expires_at"))
+        and time.time() > expires_at - ST_ENTRY_REFRESH_MARGIN
+        and time.time() >= _st_entry_refresh_retry_at.get(entry.entry_id, 0)
+    )
+
+
+async def _async_renew_st_entry_token(
+    hass: HomeAssistant, st_entry: ConfigEntry
+) -> None:
+    """Renew the SmartThings integration's token through its OAuth session."""
+    try:
+        implementation = (
+            await config_entry_oauth2_flow.async_get_config_entry_implementation(
+                hass, st_entry
+            )
+        )
+        await config_entry_oauth2_flow.OAuth2Session(
+            hass, st_entry, implementation
+        ).async_ensure_token_valid()
+    except Exception as ex:  # pylint: disable=broad-except
+        _st_entry_refresh_retry_at[st_entry.entry_id] = (
+            time.time() + ST_ENTRY_REFRESH_RETRY_DELAY
+        )
+        _LOGGER.warning(
+            "SmartThings: could not renew the expired token of the"
+            " SmartThings integration: %s",
+            ex,
+        )
+    else:
+        _st_entry_refresh_retry_at.pop(st_entry.entry_id, None)
+        _LOGGER.debug("SmartThings: renewed the token of the SmartThings integration")
+
+
+async def async_get_smartthings_api_key(
+    hass: HomeAssistant, st_unique_id: str
+) -> str | None:
+    """Get the SmartThings integration's access token, renewed if it expired.
+
+    The SmartThings integration renews its OAuth token only when it makes a
+    request of its own. An entry that borrows that token (AUTH_METHOD_ST_ENTRY)
+    only reads it, so when the integration makes no request for a day, the
+    borrowed token expires and every SmartThings call of the TV fails with an
+    authentication error until something reloads the integration. Renew it
+    here through the integration's own OAuth session: the new token is written
+    to its config entry, where the integration itself picks it up as well.
+    """
+    st_entry = next(
+        (
+            entry
+            for entry in hass.config_entries.async_entries(ST_DOMAIN, False, False)
+            if entry.unique_id == st_unique_id
+        ),
+        None,
+    )
+    if st_entry and _st_entry_needs_refresh(st_entry):
+        lock = _st_entry_refresh_locks.setdefault(st_entry.entry_id, asyncio.Lock())
+        async with lock:
+            # A caller that waited here finds the token already renewed.
+            if _st_entry_needs_refresh(st_entry):
+                await _async_renew_st_entry_token(hass, st_entry)
+
+    return get_smartthings_api_key(hass, st_unique_id)
+
+
 @callback
 def has_refreshable_oauth_token(entry: ConfigEntry) -> bool:
     """Return True if the entry stores an OAuth token that can be refreshed.
@@ -752,7 +843,7 @@ async def async_get_samsungtv_api_key(  # noqa: C901
     if auth_method == AUTH_METHOD_ST_ENTRY:
         st_unique_id = entry.data.get(CONF_ST_ENTRY_UNIQUE_ID)
         if st_unique_id:
-            api_key = get_smartthings_api_key(hass, st_unique_id)
+            api_key = await async_get_smartthings_api_key(hass, st_unique_id)
             if api_key:
                 _LOGGER.debug("[%s] Using SmartThings integration token", entry.title)
                 return api_key
@@ -768,7 +859,7 @@ async def async_get_samsungtv_api_key(  # noqa: C901
     if not api_key and CONF_ST_ENTRY_UNIQUE_ID in entry.data:
         st_unique_id = entry.data.get(CONF_ST_ENTRY_UNIQUE_ID)
         if st_unique_id:
-            api_key = get_smartthings_api_key(hass, st_unique_id)
+            api_key = await async_get_smartthings_api_key(hass, st_unique_id)
             if api_key:
                 _LOGGER.debug("Using SmartThings integration token (legacy config)")
                 return api_key
@@ -792,16 +883,16 @@ async def _register_logo_paths(hass: HomeAssistant) -> str | None:
         )
     ]
 
+    # Your own app/channel logos, if you made the folder: it is no longer
+    # created (empty) at every start, which left a folder in www that came
+    # back each time it was deleted (#472). Create it, add the PNGs, restart.
     local_logo_path = Path(hass.config.path("www", f"{DOMAIN}_logos"))
-    url_logo_path = str(local_logo_path)
-    if not local_logo_path.exists():
-        try:
-            local_logo_path.mkdir(parents=True)
-        except Exception as exc:  # pylint: disable=broad-except
-            _LOGGER.warning(
-                "Error registering custom logo folder %s: %s", str(local_logo_path), exc
-            )
-            url_logo_path = None
+    # Disk access: off the event loop.
+    url_logo_path = (
+        str(local_logo_path)
+        if await hass.async_add_executor_job(local_logo_path.is_dir)
+        else None
+    )
 
     if url_logo_path is not None:
         static_paths.append(
@@ -812,68 +903,60 @@ async def _register_logo_paths(hass: HomeAssistant) -> str | None:
     return url_logo_path
 
 
-async def _register_gallery_card(hass: HomeAssistant) -> None:
-    """Register folder-gallery-card.js as a static path and Lovelace resource.
+def _card_version(js_file: Path) -> str:
+    """A short hash of the card file, to version its Lovelace resource URL.
 
-    The static path is registered immediately so the file can be served.
-    The Lovelace resource registration is deferred until HA is fully started,
-    because the Lovelace frontend is not ready during async_setup.
+    Blocking: run it in the executor.
     """
-    js_file = Path(__file__).parent / "www" / "folder-gallery-card.js"
-    if not js_file.exists():
-        _LOGGER.warning(
-            "SamsungTV Smart: folder-gallery-card.js not found at %s, skipping",
-            js_file,
-        )
+    return hashlib.sha256(js_file.read_bytes()).hexdigest()[:10]
+
+
+async def _async_upsert_card_resource(
+    hass: HomeAssistant, url: str, version: str
+) -> None:
+    """Make the Lovelace resource for ``url`` point at ``url?v=<version>``.
+
+    The resource used to be the bare URL. Browsers, and the companion apps
+    above all, kept serving the card they had cached from it, so an update
+    that changed the card did not reach the dashboard: after 9.6.0 the
+    gallery still ran the 9.5 card, which ignores ``file_urls`` and showed
+    the right names over broken pictures (#472). A URL that changes with the
+    file's content is fetched again. An existing entry for the card, bare or
+    with an older version, is updated in place; extra copies are removed so
+    the module is not loaded twice. Only works with dashboards in storage
+    mode; in YAML mode the resource is the user's to declare.
+    """
+    lovelace_data = hass.data.get("lovelace")
+    resources = getattr(lovelace_data, "resources", None)
+    if resources is None:
+        _LOGGER.debug("SamsungTV Smart: Lovelace resources not available for %s", url)
         return
-
-    url = f"/api/{DOMAIN}/folder-gallery-card.js"
-
-    # Register static path immediately (needed to serve the file)
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(url, str(js_file), cache_headers=False)]
-    )
-    _LOGGER.debug("SamsungTV Smart: folder-gallery-card.js registered at %s", url)
-
-    # Defer Lovelace resource registration until HA is fully started
-    async def _register_lovelace_resource(event: Event) -> None:
-        try:
-            lovelace_data = hass.data.get("lovelace")
-            if lovelace_data is None:
-                _LOGGER.warning(
-                    "SamsungTV Smart: Lovelace not available, cannot register folder-gallery-card"
-                )
-                return
-            # In recent HA versions, lovelace is a LovelaceData object (not a dict)
-            resources = getattr(lovelace_data, "resources", None)
-            if resources is None:
-                _LOGGER.warning("SamsungTV Smart: Lovelace resources not available")
-                return
-            await resources.async_get_info()
-            existing_urls = [r["url"] for r in resources.async_items()]
-            if url not in existing_urls:
-                await resources.async_create_item({"res_type": "module", "url": url})
-                _LOGGER.info(
-                    "SamsungTV Smart: folder-gallery-card registered as Lovelace resource"
-                )
-            else:
-                _LOGGER.debug(
-                    "SamsungTV Smart: folder-gallery-card already registered as Lovelace resource"
-                )
-        except Exception as err:  # pylint: disable=broad-except
-            _LOGGER.warning(
-                "SamsungTV Smart: could not register folder-gallery-card as Lovelace resource: %s",
-                err,
-            )
-
-    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _register_lovelace_resource)
+    await resources.async_get_info()
+    wanted = f"{url}?v={version}"
+    ours = [r for r in resources.async_items() if r["url"].split("?", 1)[0] == url]
+    if not ours:
+        await resources.async_create_item({"res_type": "module", "url": wanted})
+        _LOGGER.info("SamsungTV Smart: %s registered as Lovelace resource", wanted)
+        return
+    first, *extra = ours
+    if first["url"] != wanted:
+        await resources.async_update_item(
+            first["id"], {"res_type": "module", "url": wanted}
+        )
+        _LOGGER.info(
+            "SamsungTV Smart: Lovelace resource %s updated to %s", first["url"], wanted
+        )
+    for item in extra:
+        await resources.async_delete_item(item["id"])
 
 
 async def _register_bundled_card(hass: HomeAssistant, filename: str) -> None:
-    """Serve a bundled Lovelace card JS and auto-add it as a resource.
+    """Serve a bundled Lovelace card JS and keep its Lovelace resource current.
 
-    Generic version of the gallery-card registration: registers the static
-    path immediately, then adds the Lovelace resource once HA has started.
+    The static path is registered at once so the file can be served; the
+    resource is added (or updated to this version, see
+    _async_upsert_card_resource) once Home Assistant has started, because the
+    Lovelace frontend is not ready during async_setup.
     """
     js_file = Path(__file__).parent / "www" / filename
     if not js_file.exists():
@@ -886,20 +969,12 @@ async def _register_bundled_card(hass: HomeAssistant, filename: str) -> None:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(url, str(js_file), cache_headers=False)]
     )
-    _LOGGER.debug("SamsungTV Smart: %s registered at %s", filename, url)
+    version = await hass.async_add_executor_job(_card_version, js_file)
+    _LOGGER.debug("SamsungTV Smart: %s registered at %s (v=%s)", filename, url, version)
 
     async def _register_resource(event: Event | None = None) -> None:
         try:
-            lovelace_data = hass.data.get("lovelace")
-            resources = getattr(lovelace_data, "resources", None)
-            if resources is None:
-                return
-            await resources.async_get_info()
-            if url not in [r["url"] for r in resources.async_items()]:
-                await resources.async_create_item({"res_type": "module", "url": url})
-                _LOGGER.info(
-                    "SamsungTV Smart: %s registered as Lovelace resource", filename
-                )
+            await _async_upsert_card_resource(hass, url, version)
         except Exception as err:  # pylint: disable=broad-except
             _LOGGER.warning(
                 "SamsungTV Smart: could not register %s as Lovelace resource: %s",
@@ -918,7 +993,7 @@ async def _register_bundled_card(hass: HomeAssistant, filename: str) -> None:
 async def get_device_info(hostname: str, session: ClientSession) -> dict:
     """Try retrieve device information"""
     try:
-        async with async_timeout.timeout(2):
+        async with asyncio.timeout(2):
             async with session.get(
                 tv_url(host=hostname), raise_for_status=True
             ) as resp:
@@ -1066,7 +1141,7 @@ class SamsungTVInfo:
         """Try to connect to ST device"""
 
         try:
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 _LOGGER.info("Try connection to SmartThings TV with id [%s]", device_id)
                 st_tv = SmartThingsTV(
                     api_key=api_key,
@@ -1093,7 +1168,7 @@ class SamsungTVInfo:
         """Get list of available ST devices"""
 
         try:
-            async with async_timeout.timeout(4):
+            async with asyncio.timeout(4):
                 devices = await SmartThingsTV.get_devices_list(
                     api_key, session, st_device_label
                 )
@@ -1132,18 +1207,24 @@ class SamsungTVInfo:
         return result
 
 
+def _remove_legacy_translation(path: str) -> None:
+    """Delete the obsolete translations_en.json (runs in the executor)."""
+    if not os.path.isfile(path):
+        return
+    try:
+        os.remove(path)
+        _LOGGER.info("Removed obsolete translations_en.json")
+    except OSError as ex:
+        _LOGGER.debug("Could not remove translations_en.json: %s", ex)
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Samsung TV integration."""
     # Clean up legacy translations_en.json (removed in b7, not deleted by HACS)
     _legacy = hass.config.path(
         "custom_components", "samsungtv_smart", "translations_en.json"
     )
-    if os.path.isfile(_legacy):
-        try:
-            os.remove(_legacy)
-            _LOGGER.info("Removed obsolete translations_en.json")
-        except OSError as ex:
-            _LOGGER.debug("Could not remove translations_en.json: %s", ex)
+    await hass.async_add_executor_job(_remove_legacy_translation, _legacy)
 
     if not is_valid_ha_version():
         msg = (
@@ -1190,7 +1271,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         hass.data.setdefault(DOMAIN, {})[LOCAL_LOGO_PATH] = local_logo_path
 
     # Register folder-gallery-card as Lovelace resource
-    await _register_gallery_card(hass)
+    await _register_bundled_card(hass, "folder-gallery-card.js")
 
     # On-demand resized-thumbnail endpoint used by the gallery card so big
     # folders of full-size originals don't get downloaded at full resolution.
@@ -1200,6 +1281,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         hass.http.register_view(SamsungTVThumbnailView(hass))
     except Exception as exc:  # pylint: disable=broad-except
         _LOGGER.warning("Could not register thumbnail view: %s", exc)
+
+    # Frame Art thumbnails, kept out of www so they are not public (#472).
+    try:
+        from .http_art import SamsungTVArtView
+
+        hass.http.register_view(SamsungTVArtView(hass))
+    except Exception as exc:  # pylint: disable=broad-except
+        _LOGGER.warning("Could not register Frame Art view: %s", exc)
 
     # One-click upload endpoint used by the art-upload card (pick a file on any
     # device → straight to the Frame, no folder sensor needed).
@@ -1236,6 +1325,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # migrate options to new format if required
     _migrate_options_format(hass, entry)
 
+    # Frame Art thumbnails used to sit in www, served without login (#472).
+    try:
+        await hass.async_add_executor_job(migrate_legacy_art, hass, entry.entry_id)
+    except OSError as exc:
+        _LOGGER.warning("Could not move Frame Art files out of www: %s", exc)
+    # Cameras and Folder Watchers set up by hand on the old www path no longer
+    # find anything there.
+    async_check_legacy_art_cameras(hass, entry)
+    async_check_legacy_art_folder_watchers(hass)
+
     # Dismiss any stale "local connection not authorized" / "IP Control
     # token problem" notifications left over from a previous session. Both
     # are only re-raised on a fresh auth rejection, so clearing them here
@@ -1245,6 +1344,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # that would otherwise dismiss them.
     clear_token_problem(hass, entry.entry_id, METHOD_LOCAL)
     clear_token_problem(hass, entry.entry_id, METHOD_IP_CONTROL)
+
+    # Frame Art on a non-Frame TV, turned off again. The sensor platform keeps
+    # CONF_IS_FRAME_TV so later setups skip the live check; when the art-app
+    # probe wrote it, the value is IS_FRAME_TV_ART_APP rather than True. Drop
+    # that one here, before the platforms read it, so the live check decides
+    # again without the option. A Frame's own True is never touched. The key
+    # is in _NO_RELOAD_DATA_KEYS, so this write schedules no second reload.
+    if (
+        not entry.options.get(CONF_ART_ON_NON_FRAME, False)
+        and entry.data.get(CONF_IS_FRAME_TV) == IS_FRAME_TV_ART_APP
+    ):
+        hass.config_entries.async_update_entry(
+            entry,
+            data={k: v for k, v in entry.data.items() if k != CONF_IS_FRAME_TV},
+        )
+        _LOGGER.info(
+            "Frame Art on a non-Frame TV turned off for %s: dropping the art-app "
+            "confirmation, the live Frame check decides again at this setup",
+            entry.data.get(CONF_HOST),
+        )
 
     # setup entry
     if DOMAIN not in hass.data:
@@ -1292,7 +1411,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         supports_get_color_temperature=entry.data.get(
             CONF_SUPPORTS_GET_COLOR_TEMPERATURE
         ),
+        art_on_non_frame=entry.options.get(CONF_ART_ON_NON_FRAME, False),
     )
+    if entry.data.get(CONF_IS_FRAME_TV) == IS_FRAME_TV_ART_APP:
+        # The probe answered on an earlier setup and the platforms trust that
+        # flag without a live check; give the shared client the same memory so
+        # the media player (whose check does not read the entry) does not
+        # re-ask a sleeping TV and call the art unsupported.
+        hass.data[DOMAIN][entry.entry_id][DATA_ART_API].mark_art_channel_confirmed()
 
     await hass.config_entries.async_forward_entry_setups(entry, SAMSMART_PLATFORM)
 
@@ -1337,6 +1463,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 # re-creates them with the new cadence (the media_player / selects read the
 # SmartThings one live).
 _RELOAD_OPTIONS = (
+    # Turning Frame Art on for a non-Frame set creates the art entities.
+    CONF_ART_ON_NON_FRAME,
     CONF_ENABLE_IP_CONTROL,
     CONF_IP_CONTROL_ART_MODE,
     CONF_IP_CONTROL_POLL_INTERVAL,

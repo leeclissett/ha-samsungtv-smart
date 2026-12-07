@@ -30,6 +30,7 @@ against the real ArtModeWriteGuard. Time is compressed 25x.
 
 import ast
 import asyncio
+from contextlib import contextmanager
 import importlib.util
 import json
 import logging
@@ -112,6 +113,20 @@ class _IPError(Exception):
     pass
 
 
+@contextmanager
+def _priority_requests():
+    """Stand-in for the real one: ordering on the host gate is tested in
+    test_ip_control_write_priority.py, not here."""
+    yield
+
+
+async def _settle_after_source_switch(_guard, _log, _what):
+    """Stand-in for the real one: no input was switched in these tests, so it
+    is always a no-op here. The CEC settle itself is tested in
+    test_source_switch_settles_before_art.py."""
+    return 0.0
+
+
 def _constants(*names):
     """Read module-level float constants from switch.py, so the tests follow them."""
     source = SWITCH_PATH.read_text()
@@ -119,6 +134,10 @@ def _constants(*names):
         name: float(re.search(rf"^{name} = ([0-9.]+)$", source, re.M).group(1))
         for name in names
     }
+
+
+# Signals the switch sends (async_dispatcher_send), for the tests to inspect.
+DISPATCHED: list[str] = []
 
 
 def _switch_methods():
@@ -145,13 +164,19 @@ def _switch_methods():
         "asyncio": _Asyncio(),
         "guard_for": guard_mod.guard_for,
         "DOMAIN": "samsungtv_smart",
+        "DATA_IP_ART_UNRELIABLE": "ip_art_unreliable",
         "ArtModeWriteSuppressed": guard_mod.ArtModeWriteSuppressed,
         "SamsungIPControlError": _IPError,
         "Any": object,
+        "priority_requests": _priority_requests,
+        "settle_after_source_switch": _settle_after_source_switch,
+        "async_dispatcher_send": lambda hass, signal: DISPATCHED.append(signal),
+        "SIGNAL_ART_EXITED": "samsungtv_smart_art_exited",
         **_constants(
             "ART_MODE_BROADCAST_VERIFY_WINDOW",
             "ART_MODE_PANEL_READ_BACK_WINDOW",
             "ART_MODE_PANEL_CONFLICT_WINDOW",
+            "PANEL_CHECK_TIMEOUT",
         ),
     }
     for node in cls.body:
@@ -361,6 +386,7 @@ class NoIpControlTest(_Base):
     """#290: the only read-back is the TV's own art_mode_changed broadcast."""
 
     async def test_on_off_on_off_within_the_cooldown(self):
+        DISPATCHED.clear()
         sw = _Switch(_ArtChannel(art_mode=False))
         await self.toggles(
             sw,
@@ -373,6 +399,8 @@ class NoIpControlTest(_Base):
         )
         self.assertEqual(sw.refused(), [])
         self.assertEqual(sw._art_api.writes, 4)
+        # Each OFF tells the media player, which applies the art exit source.
+        self.assertEqual(DISPATCHED, ["samsungtv_smart_art_exited_e"] * 2)
         await self.wait(5)  # the last OFF is verified when its broadcast lands
         self.assertIsNone(sw.guard.pending(True))
         self.assertIsNone(sw.guard.pending(False))

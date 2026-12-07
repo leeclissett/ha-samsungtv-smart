@@ -5,19 +5,19 @@
  * and triggers actions when clicked.
  * 
  * Installation:
- * 1. Copy this file to /config/www/community/folder-gallery-card/folder-gallery-card.js
- * 2. Add to Lovelace resources:
- *    url: /local/community/folder-gallery-card/folder-gallery-card.js
- *    type: module
- * 
+ * Bundled with the SamsungTV Smart integration and auto-registered as a
+ * Lovelace resource at /api/samsungtv_smart/folder-gallery-card.js — no manual
+ * copy or resource entry is needed. (Restart Home Assistant once if the card
+ * does not appear.)
+ *
  * Usage Example:
  * type: custom:folder-gallery-card
  * title: My Art Gallery
- * folder: /local/frame_art/{entry_id}/personal
+ * folder_sensor: sensor.<tv>_personal   (the integration's Frame Art folder sensor)
  * columns: 4
  * image_height: 150px
  * action:
- *   service: media_player.play_media
+ *   perform_action: media_player.play_media
  *   target:
  *     entity_id: media_player.samsung_frame_tv
  *   data:
@@ -41,6 +41,8 @@ const TRANSLATIONS = {
     frame_chooser_title: 'Upload to which Frame?',
     no_images: 'No images found',
     configure_sensor: 'Configure a sensor or image_list',
+    folder_label: 'Folder',
+    folder_all: 'All',
     images_count: '{n} images',
     removed_fav: 'Removed from favourites',
     artwork_deleted: 'Artwork deleted',
@@ -50,6 +52,7 @@ const TRANSLATIONS = {
     cancel: 'Cancel',
     action_executed: 'Action executed: {name}',
     error: 'Error: {msg}',
+    no_tv: 'No Frame TV entity: set frame_tv_entity on the card, or a target in one of its actions',
     g_nothing: 'Nothing',
     g_lightbox: 'Open preview (lightbox)',
     g_upload: 'Upload to TV',
@@ -58,7 +61,7 @@ const TRANSLATIONS = {
     g_unfavourite: 'Unfavourite',
     ed_title: 'Title',
     ed_sensor: 'Sensor (provides the image list)',
-    ed_sensor_hint: 'Required — a <code>platform: folder</code> sensor (e.g. <code>sensor.&lt;tv&gt;_store</code>). This is what lists the images.',
+    ed_sensor_hint: 'Required — a folder sensor (e.g. <code>sensor.&lt;tv&gt;_store</code>) or a sensor with an <code>images</code> attribute. This is what lists the images.',
     ed_folder: 'Folder Path (optional)',
     ed_folder_ph: 'auto-detected from the sensor',
     ed_folder_hint_auto: 'Auto-detected from the sensor — leave empty unless your files are outside <code>/config/www/</code>.',
@@ -72,6 +75,11 @@ const TRANSLATIONS = {
     gt_upload: 'Upload — Upload',
     ed_gallery_type_hint: 'Forces which action buttons appear in the fullscreen preview for the whole gallery.',
     ed_thumbnails: 'Thumbnails',
+    ed_group_sub: 'Group by sub-folder',
+    ed_group_sub_hint: 'Show a dropdown of the folder sensor\'s sub-folders. Set the sensor filter to <code>**/*</code> so it recurses. For an explicit list of folders, use the <code>folders:</code> option in YAML.',
+    ed_default_folder: 'Default folder',
+    ed_default_folder_ph: 'e.g. landscapes',
+    ed_default_folder_hint: 'Which folder / sub-folder to show first, by name. Handy for large libraries so the card does not open on "All". Needs <b>Group by sub-folder</b> above, or a <code>folders:</code> list in YAML. Leave empty to open on "All".',
     ed_server_thumbs: 'Server-side resized thumbnails',
     ed_server_thumbs_hint: 'Recommended for folders of full-size originals — sends small thumbnails to the browser instead of the multi-MB files. The full image is still used on click.',
     ed_thumb_width: 'Thumbnail width (px)',
@@ -93,6 +101,8 @@ const TRANSLATIONS = {
     frame_chooser_title: 'Envoyer vers quelle Frame ?',
     no_images: 'Aucune image trouvée',
     configure_sensor: 'Configurez un capteur ou image_list',
+    folder_label: 'Dossier',
+    folder_all: 'Tous',
     images_count: '{n} images',
     removed_fav: 'Retiré des favoris',
     artwork_deleted: 'Œuvre supprimée',
@@ -102,6 +112,7 @@ const TRANSLATIONS = {
     cancel: 'Annuler',
     action_executed: 'Action exécutée : {name}',
     error: 'Erreur : {msg}',
+    no_tv: 'Aucune TV Frame : renseignez frame_tv_entity sur la carte, ou une cible dans l\'une de ses actions',
     g_nothing: 'Aucune',
     g_lightbox: 'Ouvrir l\'aperçu (lightbox)',
     g_upload: 'Envoyer sur la TV',
@@ -110,7 +121,7 @@ const TRANSLATIONS = {
     g_unfavourite: 'Retirer des favoris',
     ed_title: 'Titre',
     ed_sensor: 'Capteur (fournit la liste des images)',
-    ed_sensor_hint: 'Requis — un capteur <code>platform: folder</code> (ex. <code>sensor.&lt;tv&gt;_store</code>). C\'est lui qui liste les images.',
+    ed_sensor_hint: 'Requis — un capteur de dossier (ex. <code>sensor.&lt;tv&gt;_store</code>) ou un capteur avec un attribut <code>images</code>. C\'est lui qui liste les images.',
     ed_folder: 'Chemin du dossier (facultatif)',
     ed_folder_ph: 'détecté automatiquement depuis le capteur',
     ed_folder_hint_auto: 'Détecté automatiquement depuis le capteur — laissez vide sauf si vos fichiers sont hors de <code>/config/www/</code>.',
@@ -124,6 +135,11 @@ const TRANSLATIONS = {
     gt_upload: 'Envoi — Envoyer',
     ed_gallery_type_hint: 'Force les boutons d\'action affichés dans l\'aperçu plein écran pour toute la galerie.',
     ed_thumbnails: 'Miniatures',
+    ed_group_sub: 'Grouper par sous-dossier',
+    ed_group_sub_hint: 'Affiche un menu des sous-dossiers du capteur. Mettez le filtre du capteur à <code>**/*</code> pour qu\'il soit récursif. Pour une liste explicite de dossiers, utilisez l\'option <code>folders:</code> en YAML.',
+    ed_default_folder: 'Dossier par défaut',
+    ed_default_folder_ph: 'ex. paysages',
+    ed_default_folder_hint: 'Quel dossier / sous-dossier afficher en premier, par nom. Pratique pour les grandes bibliothèques afin que la carte ne s\'ouvre pas sur « Tous ». Nécessite <b>Grouper par sous-dossier</b> ci-dessus, ou une liste <code>folders:</code> en YAML. Laissez vide pour ouvrir sur « Tous ».',
     ed_server_thumbs: 'Miniatures redimensionnées côté serveur',
     ed_server_thumbs_hint: 'Recommandé pour les dossiers d\'originaux pleine taille — envoie de petites miniatures au navigateur au lieu des fichiers de plusieurs Mo. L\'image complète est toujours utilisée au clic.',
     ed_thumb_width: 'Largeur des miniatures (px)',
@@ -145,6 +161,8 @@ const TRANSLATIONS = {
     frame_chooser_title: '¿A qué Frame subir?',
     no_images: 'No se encontraron imágenes',
     configure_sensor: 'Configura un sensor o image_list',
+    folder_label: 'Carpeta',
+    folder_all: 'Todas',
     images_count: '{n} imágenes',
     removed_fav: 'Eliminado de favoritos',
     artwork_deleted: 'Obra eliminada',
@@ -154,6 +172,7 @@ const TRANSLATIONS = {
     cancel: 'Cancelar',
     action_executed: 'Acción ejecutada: {name}',
     error: 'Error: {msg}',
+    no_tv: 'Ninguna TV Frame: indique frame_tv_entity en la tarjeta, o un destino en una de sus acciones',
     g_nothing: 'Nada',
     g_lightbox: 'Abrir vista previa (lightbox)',
     g_upload: 'Subir a la TV',
@@ -162,7 +181,7 @@ const TRANSLATIONS = {
     g_unfavourite: 'Quitar de favoritos',
     ed_title: 'Título',
     ed_sensor: 'Sensor (proporciona la lista de imágenes)',
-    ed_sensor_hint: 'Obligatorio — un sensor <code>platform: folder</code> (p. ej. <code>sensor.&lt;tv&gt;_store</code>). Es lo que lista las imágenes.',
+    ed_sensor_hint: 'Obligatorio — un sensor de carpeta (p. ej. <code>sensor.&lt;tv&gt;_store</code>) o un sensor con un atributo <code>images</code>. Es lo que lista las imágenes.',
     ed_folder: 'Ruta de carpeta (opcional)',
     ed_folder_ph: 'detectado automáticamente desde el sensor',
     ed_folder_hint_auto: 'Detectado automáticamente desde el sensor — déjalo vacío salvo que tus archivos estén fuera de <code>/config/www/</code>.',
@@ -176,6 +195,11 @@ const TRANSLATIONS = {
     gt_upload: 'Subida — Subir',
     ed_gallery_type_hint: 'Fuerza qué botones de acción aparecen en la vista previa a pantalla completa para toda la galería.',
     ed_thumbnails: 'Miniaturas',
+    ed_group_sub: 'Agrupar por subcarpeta',
+    ed_group_sub_hint: 'Muestra un desplegable con las subcarpetas del sensor. Usa el filtro <code>**/*</code> para que sea recursivo. Para una lista explícita de carpetas, usa la opción <code>folders:</code> en YAML.',
+    ed_default_folder: 'Carpeta por defecto',
+    ed_default_folder_ph: 'p. ej. paisajes',
+    ed_default_folder_hint: 'Qué carpeta / subcarpeta mostrar primero, por nombre. Útil para bibliotecas grandes para que la tarjeta no abra en «Todas». Requiere <b>Agrupar por subcarpeta</b> arriba, o una lista <code>folders:</code> en YAML. Déjalo vacío para abrir en «Todas».',
     ed_server_thumbs: 'Miniaturas redimensionadas en el servidor',
     ed_server_thumbs_hint: 'Recomendado para carpetas de originales a tamaño completo — envía miniaturas pequeñas al navegador en lugar de los archivos de varios MB. La imagen completa se sigue usando al hacer clic.',
     ed_thumb_width: 'Ancho de miniatura (px)',
@@ -197,6 +221,8 @@ const TRANSLATIONS = {
     frame_chooser_title: 'Su quale Frame caricare?',
     no_images: 'Nessuna immagine trovata',
     configure_sensor: 'Configura un sensore o image_list',
+    folder_label: 'Cartella',
+    folder_all: 'Tutte',
     images_count: '{n} immagini',
     removed_fav: 'Rimosso dai preferiti',
     artwork_deleted: 'Opera eliminata',
@@ -206,6 +232,7 @@ const TRANSLATIONS = {
     cancel: 'Annulla',
     action_executed: 'Azione eseguita: {name}',
     error: 'Errore: {msg}',
+    no_tv: 'Nessuna TV Frame: imposta frame_tv_entity nella scheda, o un target in una delle sue azioni',
     g_nothing: 'Niente',
     g_lightbox: 'Apri anteprima (lightbox)',
     g_upload: 'Carica sulla TV',
@@ -214,7 +241,7 @@ const TRANSLATIONS = {
     g_unfavourite: 'Rimuovi dai preferiti',
     ed_title: 'Titolo',
     ed_sensor: 'Sensore (fornisce l\'elenco delle immagini)',
-    ed_sensor_hint: 'Obbligatorio — un sensore <code>platform: folder</code> (es. <code>sensor.&lt;tv&gt;_store</code>). È ciò che elenca le immagini.',
+    ed_sensor_hint: 'Obbligatorio — un sensore di cartella (es. <code>sensor.&lt;tv&gt;_store</code>) o un sensore con un attributo <code>images</code>. È ciò che elenca le immagini.',
     ed_folder: 'Percorso cartella (facoltativo)',
     ed_folder_ph: 'rilevato automaticamente dal sensore',
     ed_folder_hint_auto: 'Rilevato automaticamente dal sensore — lascia vuoto a meno che i file non siano fuori da <code>/config/www/</code>.',
@@ -228,6 +255,11 @@ const TRANSLATIONS = {
     gt_upload: 'Caricamento — Carica',
     ed_gallery_type_hint: 'Forza quali pulsanti azione appaiono nell\'anteprima a schermo intero per l\'intera galleria.',
     ed_thumbnails: 'Miniature',
+    ed_group_sub: 'Raggruppa per sottocartella',
+    ed_group_sub_hint: 'Mostra un menu a tendina delle sottocartelle del sensore. Imposta il filtro su <code>**/*</code> per la ricorsione. Per un elenco esplicito di cartelle, usa l\'opzione <code>folders:</code> in YAML.',
+    ed_default_folder: 'Cartella predefinita',
+    ed_default_folder_ph: 'es. paesaggi',
+    ed_default_folder_hint: 'Quale cartella / sottocartella mostrare per prima, per nome. Utile per librerie grandi così la scheda non si apre su «Tutte». Richiede <b>Raggruppa per sottocartella</b> sopra, o un elenco <code>folders:</code> in YAML. Lascia vuoto per aprire su «Tutte».',
     ed_server_thumbs: 'Miniature ridimensionate lato server',
     ed_server_thumbs_hint: 'Consigliato per cartelle di originali a piena risoluzione — invia piccole miniature al browser invece dei file da diversi MB. L\'immagine completa è comunque usata al clic.',
     ed_thumb_width: 'Larghezza miniatura (px)',
@@ -249,6 +281,8 @@ const TRANSLATIONS = {
     frame_chooser_title: 'Enviar para qual Frame?',
     no_images: 'Nenhuma imagem encontrada',
     configure_sensor: 'Configure um sensor ou image_list',
+    folder_label: 'Pasta',
+    folder_all: 'Todas',
     images_count: '{n} imagens',
     removed_fav: 'Removido dos favoritos',
     artwork_deleted: 'Obra excluída',
@@ -258,6 +292,7 @@ const TRANSLATIONS = {
     cancel: 'Cancelar',
     action_executed: 'Ação executada: {name}',
     error: 'Erro: {msg}',
+    no_tv: 'Nenhuma TV Frame: defina frame_tv_entity no cartão, ou um destino em uma das suas ações',
     g_nothing: 'Nada',
     g_lightbox: 'Abrir prévia (lightbox)',
     g_upload: 'Enviar para a TV',
@@ -266,7 +301,7 @@ const TRANSLATIONS = {
     g_unfavourite: 'Remover dos favoritos',
     ed_title: 'Título',
     ed_sensor: 'Sensor (fornece a lista de imagens)',
-    ed_sensor_hint: 'Obrigatório — um sensor <code>platform: folder</code> (ex. <code>sensor.&lt;tv&gt;_store</code>). É o que lista as imagens.',
+    ed_sensor_hint: 'Obrigatório — um sensor de pasta (ex. <code>sensor.&lt;tv&gt;_store</code>) ou um sensor com um atributo <code>images</code>. É o que lista as imagens.',
     ed_folder: 'Caminho da pasta (opcional)',
     ed_folder_ph: 'detectado automaticamente pelo sensor',
     ed_folder_hint_auto: 'Detectado automaticamente pelo sensor — deixe vazio a menos que seus arquivos estejam fora de <code>/config/www/</code>.',
@@ -280,6 +315,11 @@ const TRANSLATIONS = {
     gt_upload: 'Envio — Enviar',
     ed_gallery_type_hint: 'Força quais botões de ação aparecem na prévia em tela cheia para toda a galeria.',
     ed_thumbnails: 'Miniaturas',
+    ed_group_sub: 'Agrupar por subpasta',
+    ed_group_sub_hint: 'Mostra um menu com as subpastas do sensor. Defina o filtro como <code>**/*</code> para recursão. Para uma lista explícita de pastas, use a opção <code>folders:</code> em YAML.',
+    ed_default_folder: 'Pasta padrão',
+    ed_default_folder_ph: 'ex. paisagens',
+    ed_default_folder_hint: 'Qual pasta / subpasta mostrar primeiro, por nome. Útil para bibliotecas grandes para que o cartão não abra em «Todas». Requer <b>Agrupar por subpasta</b> acima, ou uma lista <code>folders:</code> em YAML. Deixe vazio para abrir em «Todas».',
     ed_server_thumbs: 'Miniaturas redimensionadas no servidor',
     ed_server_thumbs_hint: 'Recomendado para pastas de originais em tamanho completo — envia miniaturas pequenas ao navegador em vez dos arquivos de vários MB. A imagem completa ainda é usada ao clicar.',
     ed_thumb_width: 'Largura da miniatura (px)',
@@ -301,6 +341,8 @@ const TRANSLATIONS = {
     frame_chooser_title: 'Melyik Frame-re töltsük fel?',
     no_images: 'Nem található kép',
     configure_sensor: 'Állíts be egy szenzort vagy image_list-et',
+    folder_label: 'Mappa',
+    folder_all: 'Mind',
     images_count: '{n} kép',
     removed_fav: 'Eltávolítva a kedvencekből',
     artwork_deleted: 'Kép törölve',
@@ -310,6 +352,7 @@ const TRANSLATIONS = {
     cancel: 'Mégse',
     action_executed: 'Művelet végrehajtva: {name}',
     error: 'Hiba: {msg}',
+    no_tv: 'Nincs Frame TV: adja meg a frame_tv_entity értéket a kártyán, vagy egy célt valamelyik műveletében',
     g_nothing: 'Semmi',
     g_lightbox: 'Előnézet megnyitása (lightbox)',
     g_upload: 'Feltöltés a TV-re',
@@ -318,7 +361,7 @@ const TRANSLATIONS = {
     g_unfavourite: 'Eltávolítás a kedvencekből',
     ed_title: 'Cím',
     ed_sensor: 'Szenzor (a képek listáját adja)',
-    ed_sensor_hint: 'Kötelező — egy <code>platform: folder</code> szenzor (pl. <code>sensor.&lt;tv&gt;_store</code>). Ez sorolja fel a képeket.',
+    ed_sensor_hint: 'Kötelező — egy mappa szenzor (pl. <code>sensor.&lt;tv&gt;_store</code>) vagy egy <code>images</code> attribútummal rendelkező szenzor. Ez sorolja fel a képeket.',
     ed_folder: 'Mappa útvonala (opcionális)',
     ed_folder_ph: 'automatikusan a szenzorból',
     ed_folder_hint_auto: 'Automatikusan a szenzorból — hagyd üresen, hacsak a fájljaid nem a <code>/config/www/</code> mappán kívül vannak.',
@@ -332,6 +375,11 @@ const TRANSLATIONS = {
     gt_upload: 'Feltöltés — Feltöltés',
     ed_gallery_type_hint: 'Meghatározza, mely műveleti gombok jelenjenek meg a teljes képernyős előnézetben az egész galériára.',
     ed_thumbnails: 'Bélyegképek',
+    ed_group_sub: 'Csoportosítás almappa szerint',
+    ed_group_sub_hint: 'Legördülő menüt jelenít meg a szenzor almappáiból. Állítsd a szűrőt <code>**/*</code> értékre a rekurzióhoz. Kifejezett mappalistához használd a <code>folders:</code> opciót YAML-ben.',
+    ed_default_folder: 'Alapértelmezett mappa',
+    ed_default_folder_ph: 'pl. tájképek',
+    ed_default_folder_hint: 'Melyik mappa / almappa jelenjen meg először, név szerint. Nagy könyvtárakhoz hasznos, hogy a kártya ne a „Mind” nézeten nyíljon. Szükséges hozzá a fenti <b>Csoportosítás almappa szerint</b>, vagy egy <code>folders:</code> lista YAML-ben. Hagyd üresen a „Mind” megnyitásához.',
     ed_server_thumbs: 'Szerveroldalon átméretezett bélyegképek',
     ed_server_thumbs_hint: 'Teljes méretű eredetiket tartalmazó mappákhoz ajánlott — kis bélyegképeket küld a böngészőnek a több MB-os fájlok helyett. A teljes kép kattintáskor továbbra is használatban marad.',
     ed_thumb_width: 'Bélyegkép szélessége (px)',
@@ -361,6 +409,107 @@ function fgcTranslate(lang, key, params) {
   return str;
 }
 
+// <fgc-pure-helpers> — pure, no DOM/hass; unit-tested in
+// tests/js/folder_gallery_helpers.test.mjs by extracting this region.
+function fgcBasename(p) {
+  return String(p).match(/[^/]+$/)?.[0] || String(p);
+}
+
+// The path of `fullPath` relative to the folder sensor's base dir, always
+// starting with "/". A recursive `platform: folder` sensor (filter "**/*")
+// lists nested files; keeping the sub-path is what lets the browser fetch
+// /local/<base>/<sub>/file.jpg instead of a flattened (and 404-ing) URL.
+function fgcRelPath(fullPath, base) {
+  const fp = String(fullPath);
+  const b = String(base || '').replace(/\/+$/, '');
+  if (b && fp.startsWith(b)) {
+    const rel = fp.slice(b.length);
+    return rel.startsWith('/') ? rel : '/' + rel;
+  }
+  return '/' + fgcBasename(fp);
+}
+
+// The sub-folder of a "/sub/dir/file.jpg" relative path ("" at the root).
+function fgcSubfolder(relPath) {
+  const parts = String(relPath).replace(/^\//, '').split('/');
+  parts.pop(); // drop the filename
+  return parts.join('/');
+}
+
+// Escape text interpolated into HTML. Folder labels come from config and from
+// filesystem sub-folder names, so a '<' or '&' in one must not break (or inject
+// into) the dropdown markup.
+function fgcEscapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Group normalized images (each with a `subfolder`) into selectable sets:
+// an "all" set first, then one per distinct sub-folder, sorted. Returns [] when
+// there is nothing to choose between (no sub-folders), so the caller falls back
+// to a single implicit set and shows no selector.
+function fgcGroupBySubfolder(images, allLabel) {
+  const subs = [...new Set(images.map((im) => im.subfolder || ''))];
+  const nested = subs.filter((s) => s !== '').sort();
+  if (nested.length === 0) return [];
+  const sets = [{ key: '__all__', label: allLabel, images }];
+  for (const s of nested) {
+    sets.push({
+      key: s,
+      label: s.split('/').pop(),
+      images: images.filter((im) => (im.subfolder || '') === s),
+    });
+  }
+  return sets;
+}
+
+// Resolve a configured `default_folder` to one of the folder sets' keys, so the
+// card can open on a chosen sub-folder instead of the first set ("All", which
+// for a 2500-image library is everything). Matching is forgiving: exact key,
+// then exact label, then the last path segment of the key — all case- and
+// slash-insensitive. Returns null when nothing matches, so the caller keeps its
+// normal first-set fallback.
+function fgcResolveDefaultFolderKey(sets, wanted) {
+  if (!Array.isArray(sets) || sets.length === 0) return null;
+  const norm = (s) =>
+    String(s == null ? '' : s).trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+  const w = norm(wanted);
+  if (!w) return null;
+  for (const s of sets) if (norm(s.key) === w) return s.key;
+  for (const s of sets) if (norm(s.label) === w) return s.key;
+  for (const s of sets) if (norm(String(s.key).split('/').pop()) === w) return s.key;
+  return null;
+}
+function fgcLightboxButtons(galleryType, contentId) {
+  const gt = String(galleryType || 'auto').toLowerCase();
+  if (gt === 'personal') {
+    return { select: true, unfavourite: false, upload: false, delete: true };
+  }
+  if (gt === 'favorites' || gt === 'favourites') {
+    return { select: true, unfavourite: true, upload: false, delete: false };
+  }
+  if (gt === 'upload') {
+    return { select: false, unfavourite: false, upload: true, delete: false };
+  }
+  // auto: infer from the content id. SAM- is any TV-side work (a Store or
+  // Purchased piece as well as a favourite), MY- is a personal upload, anything
+  // else is a local/other image.
+  const upper = String(contentId || '').toUpperCase();
+  const isSam = upper.startsWith('SAM-') || upper.startsWith('SAM_');
+  const isMy = upper.startsWith('MY-') || upper.startsWith('MY_');
+  const isOther = !isSam && !isMy;
+  // Unfavourite rides on every SAM- work. A multi-folder gallery mixes a
+  // favourites folder with other SAM- folders in one card and relies on this
+  // per-image detection, so the button must stay in auto mode. On a SAM- work
+  // that is in no favourites folder it is a no-op, and the service reports that
+  // honestly (#401); set gallery_type to force a fixed set per card instead.
+  return { select: isSam || isMy, unfavourite: isSam, upload: isOther, delete: isMy };
+}
+// </fgc-pure-helpers>
+
 class FolderGalleryCard extends HTMLElement {
 
   constructor() {
@@ -368,6 +517,9 @@ class FolderGalleryCard extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this._images = [];
     this._config = {};
+    // Folder selector state (survives gallery re-renders and hass updates).
+    this._folderSets = [];
+    this._activeFolderKey = null;
     // Double-tap detection state (survives gallery re-renders).
     this._dtIndex = -1;
     this._dtTime = 0;
@@ -387,7 +539,14 @@ class FolderGalleryCard extends HTMLElement {
   }
 
   setConfig(config) {
-    if (!config.folder && !config.sensor && !config.folder_sensor && !config.image_list) {
+    const hasFolders = Array.isArray(config.folders) && config.folders.length > 0;
+    if (
+      !config.folder &&
+      !config.sensor &&
+      !config.folder_sensor &&
+      !config.image_list &&
+      !hasFolders
+    ) {
       throw new Error(fgcTranslate('en', 'err_define_one'));
     }
 
@@ -431,6 +590,7 @@ class FolderGalleryCard extends HTMLElement {
       server_thumbnails: config.server_thumbnails !== false, // resize via integration
       thumbnail_width: config.thumbnail_width || 400,
       gallery_type: config.gallery_type || null, // auto | personal | favorites | upload
+      default_folder: config.default_folder || null, // sub-folder/name shown first
       ...config
     };
     
@@ -441,27 +601,26 @@ class FolderGalleryCard extends HTMLElement {
     const oldHass = this._hass;
     this._hass = hass;
 
-    // Anti-flicker: skip re-render if the configured sensor's data hasn't
-    // changed. Considers both `folder_sensor` (YAML) and `sensor` (visual
-    // editor writes here), and compares all attributes the card consumes.
-    const sensorEntity = this._config.folder_sensor || this._config.sensor;
-    if (sensorEntity && oldHass) {
-      const buildKey = (attrs) => attrs ? JSON.stringify({
-        file_list: attrs.file_list,
-        images: attrs.images,
-        thumbnails: attrs.thumbnails,
-        items: attrs.items
-      }) : null;
-
-      const oldKey = buildKey(oldHass.states[sensorEntity]?.attributes);
-      const newKey = buildKey(hass.states[sensorEntity]?.attributes);
+    // Anti-flicker: skip re-render if none of the sensors the card consumes
+    // changed. Considers `folder_sensor` and `sensor` (visual editor writes the
+    // latter) plus every sensor named in a `folders:` entry, and compares all
+    // attributes the card reads.
+    const sensorEntities = this._configuredSensors();
+    if (sensorEntities.length && oldHass) {
+      const buildKey = (states) =>
+        JSON.stringify(
+          sensorEntities.map((e) => {
+            const a = states[e]?.attributes;
+            return a
+              ? [a.file_list, a.file_urls, a.images, a.thumbnails, a.items, a.path]
+              : null;
+          })
+        );
 
       // Skip re-render if no relevant attribute changed (prevents flickering)
-      if (oldKey === newKey) {
-        return; // No changes detected, skip expensive re-render
+      if (buildKey(oldHass.states) === buildKey(hass.states)) {
+        return;
       }
-
-      console.log('[FolderGallery] sensor data changed, updating gallery');
     }
 
     this.updateImages();
@@ -471,146 +630,184 @@ class FolderGalleryCard extends HTMLElement {
     return this._hass;
   }
 
-  updateImages() {
-    if (!this._hass) return;
-    
-    // Determine the folder URL once for all branches below.
-    // Priority order:
-    //   1. Explicit `config.folder` (URL path, e.g. /local/...)
-    //   2. Derived from the sensor's `path` attribute when it lives under
-    //      /config/www/ (typical HA `platform: folder` setup), by mapping
-    //      /config/www/... → /local/...
-    // If neither yields a usable URL, `folder` stays empty and per-image
-    // fallbacks may apply below (image_list with absolute URLs, etc.).
-    let folder = (this._config.folder || '').replace(/\/+$/, '');
-    // An explicitly-set folder may be given as a filesystem path
-    // (/config/www/...) rather than the browser URL (/local/...). HA serves
-    // /config/www/ at /local/, so map it — otherwise the <img> src points at a
-    // path the browser can't fetch and every thumbnail breaks.
+  // Every sensor entity the card reads: the top-level sensor plus any named in
+  // a `folders:` entry. Used by the anti-flicker check and nothing else.
+  _configuredSensors() {
+    const out = new Set();
+    const add = (s) => {
+      if (s.folder_sensor) out.add(s.folder_sensor);
+      if (s.sensor) out.add(s.sensor);
+    };
+    add(this._config);
+    if (Array.isArray(this._config.folders)) this._config.folders.forEach(add);
+    return [...out];
+  }
+
+  // The /local/ base URL for a source's thumbnails: explicit `folder`, else
+  // derived from the folder sensor's `path` attribute (/config/www/ → /local/).
+  _folderUrlBase(src) {
+    let folder = (src.folder || '').replace(/\/+$/, '');
     if (folder.startsWith('/config/www/')) {
       folder = folder.replace(/^\/config\/www\//, '/local/');
     }
     if (!folder) {
-      const sensorEntity = this._config.folder_sensor || this._config.sensor;
-      if (sensorEntity) {
-        const sensorPath = this._hass.states[sensorEntity]?.attributes?.path;
-        if (typeof sensorPath === 'string') {
-          const cleaned = sensorPath.replace(/\/+$/, '');
-          if (cleaned.startsWith('/config/www/')) {
-            folder = cleaned.replace(/^\/config\/www\//, '/local/');
-            console.log('[FolderGallery] Auto-derived folder URL from sensor:', folder);
-          }
+      const sensorEntity = src.folder_sensor || src.sensor;
+      const sensorPath =
+        sensorEntity && this._hass.states[sensorEntity]?.attributes?.path;
+      if (typeof sensorPath === 'string') {
+        const cleaned = sensorPath.replace(/\/+$/, '');
+        if (cleaned.startsWith('/config/www/')) {
+          folder = cleaned.replace(/^\/config\/www\//, '/local/');
         }
       }
     }
-    
-    let images = [];
-    
-    // Priority 1: folder_sensor (platform: folder)
-    if (this._config.folder_sensor) {
-      const folderState = this._hass.states[this._config.folder_sensor];
-      if (folderState && folderState.attributes) {
-        let fileList = folderState.attributes.file_list;
-        
-        console.log('[FolderGallery] folder_sensor file_list:', fileList, 'type:', typeof fileList, 'isArray:', Array.isArray(fileList));
-        
-        // Convert to array if needed
-        if (typeof fileList === 'string') {
-          fileList = fileList.split(',').map(f => f.trim()).filter(f => f);
-        }
-        
-        if (Array.isArray(fileList) && fileList.length > 0) {
-          this._images = fileList.map(f => {
-            // f = "/config/www/frame_art/{entry_id}/store/SAM-S100808.jpg"
-            // On veut juste "SAM-S100808.jpg"
-            const fullPath = String(f);
-            const filename = fullPath.match(/[^\/]+$/)?.[0] || fullPath;
-            const content_id = filename.replace(/\.[^/.]+$/, '');
-            
-            console.log('[FolderGallery] Processing:', fullPath, '→', filename);
-            
-            return {
-              path: `${folder}/${filename}`,
-              filename: filename,
-              name: content_id,
-              content_id: content_id
-            };
-          });
-          
-          console.log('[FolderGallery] Processed images:', this._images.slice(0, 2));
-          this.renderGallery();
-          return;
-        }
-      }
-    }
-    
-    // Priority 2: sensor (auto-detect folder platform vs custom attribute)
-    if (this._config.sensor) {
-      const sensorState = this._hass.states[this._config.sensor];
-      if (sensorState && sensorState.attributes) {
-        // First, treat it as a folder platform sensor if file_list exists.
-        // This lets users wire `sensor.<folder>` directly from the visual
-        // editor (which writes to `config.sensor`) without having to know
-        // about the YAML-only `folder_sensor` parameter.
-        let fileList = sensorState.attributes.file_list;
-        if (fileList !== undefined) {
-          if (typeof fileList === 'string') {
-            fileList = fileList.split(',').map(f => f.trim()).filter(f => f);
-          }
-          if (Array.isArray(fileList) && fileList.length > 0) {
-            this._images = fileList.map(f => {
-              const fullPath = String(f);
-              const filename = fullPath.match(/[^\/]+$/)?.[0] || fullPath;
-              const content_id = filename.replace(/\.[^/.]+$/, '');
-              return {
-                path: `${folder}/${filename}`,
-                filename: filename,
-                name: content_id,
-                content_id: content_id
-              };
-            });
-            console.log('[FolderGallery] sensor (folder platform) processed', this._images.length, 'images');
-            this.renderGallery();
-            return;
-          }
-        }
-        // Fallback: generic sensor with images/thumbnails/items attribute
-        images = sensorState.attributes.images ||
-                 sensorState.attributes.thumbnails ||
-                 sensorState.attributes.items ||
-                 [];
-      }
-    }
-    
-    // Priority 3: static image_list in config
-    if (this._config.image_list && this._config.image_list.length > 0) {
-      images = this._config.image_list;
-    }
+    return folder;
+  }
 
-    // Normalize image format for methods 2 & 3 (uses the outer `folder`
-    // computed at the top of updateImages, which may be explicit or derived)
-    
-    this._images = images.map(img => {
-      if (typeof img === 'string') {
-        const parts = img.split('/');
-        const filename = parts[parts.length - 1];
+  // The folder sensor's filesystem base dir, for turning absolute file_list
+  // paths into sub-paths relative to the /local/ base.
+  _sensorBasePath(src) {
+    const sensorEntity = src.folder_sensor || src.sensor;
+    const p =
+      sensorEntity && this._hass.states[sensorEntity]?.attributes?.path;
+    return typeof p === 'string' ? p.replace(/\/+$/, '') : '';
+  }
+
+  // Normalize one source ({folder|folder_sensor|sensor|image_list}) into the
+  // image objects the gallery renders. Sub-paths are preserved so nested
+  // folders resolve (and so group_by_subfolder has something to group on).
+  _imagesForSource(src) {
+    const folder = this._folderUrlBase(src);
+    const base = this._sensorBasePath(src);
+    // fileUrls: the integration's own Frame Art folder sensors give each
+    // file's URL (files outside www have no /local/ address, #472).
+    const fromFileList = (fileList, fileUrls) => {
+      if (typeof fileList === 'string') {
+        fileList = fileList.split(',').map((f) => f.trim()).filter(Boolean);
+      }
+      if (!Array.isArray(fileList) || fileList.length === 0) return null;
+      const urls =
+        Array.isArray(fileUrls) && fileUrls.length === fileList.length
+          ? fileUrls
+          : null;
+      return fileList.map((f, i) => {
+        const rel = fgcRelPath(f, base); // "/sub/file.jpg" or "/file.jpg"
+        const filename = fgcBasename(rel);
         const content_id = filename.replace(/\.[^/.]+$/, '');
         return {
-          path: img.startsWith('/local') ? img : `${folder}/${filename}`,
-          filename: filename,
+          path: urls ? urls[i] : `${folder}${rel}`,
+          // The file on disk, for {{file_path}}: a private file's URL has no
+          // /local/ part to map back to /config/www/ (#472).
+          file: typeof f === 'string' && f.startsWith('/') ? f : null,
+          filename,
           name: content_id,
-          content_id: content_id
+          content_id,
+          subfolder: fgcSubfolder(rel),
+        };
+      });
+    };
+
+    // `folder_sensor` and `sensor` read the same attributes: a folder
+    // sensor's file_list (+ file_urls), else a ready-made images /
+    // thumbnails / items list (a template sensor, e.g. the curated selection
+    // of Frame_Art_Automations.md). The visual editor writes `folder_sensor`,
+    // so a sensor with `images` picked there used to show nothing.
+    const fromSensor = (entityId) => {
+      const st = this._hass.states[entityId];
+      if (!st || !st.attributes) return null;
+      const a = st.attributes;
+      if (a.file_list !== undefined) {
+        const imgs = fromFileList(a.file_list, a.file_urls);
+        if (imgs) return imgs;
+      }
+      const generic = a.images || a.thumbnails || a.items || [];
+      return generic.length ? this._normalizeGeneric(generic, folder) : null;
+    };
+    for (const entityId of [src.folder_sensor, src.sensor]) {
+      if (!entityId) continue;
+      const imgs = fromSensor(entityId);
+      if (imgs) return imgs;
+    }
+    if (src.image_list && src.image_list.length > 0) {
+      return this._normalizeGeneric(src.image_list, folder);
+    }
+    return [];
+  }
+
+  _normalizeGeneric(images, folder) {
+    return images.map((img) => {
+      if (typeof img === 'string') {
+        const filename = fgcBasename(img);
+        const content_id = filename.replace(/\.[^/.]+$/, '');
+        return {
+          path:
+            img.startsWith('/local') || img.startsWith('/api/')
+              ? img
+              : `${folder}/${filename}`,
+          filename,
+          name: content_id,
+          content_id,
+          subfolder: '',
         };
       }
       return {
         path: img.path || img.url || img.thumbnail || '',
         filename: img.filename || img.name || 'unknown',
-        name: img.name || img.title || img.filename?.replace(/\.[^/.]+$/, '').replace(/_/g, ' ') || 'Unknown',
+        name:
+          img.name ||
+          img.title ||
+          img.filename?.replace(/\.[^/.]+$/, '').replace(/_/g, ' ') ||
+          'Unknown',
         content_id: img.content_id || img.id || null,
-        ...img
+        subfolder: img.subfolder || '',
+        ...img,
       };
     });
+  }
 
+  // Build the selectable folder sets. One per `folders:` entry; otherwise, when
+  // group_by_subfolder is on, one per sub-folder (plus "All"); otherwise a
+  // single implicit set (no selector shown).
+  _buildFolderSets() {
+    if (Array.isArray(this._config.folders) && this._config.folders.length > 0) {
+      return this._config.folders.map((entry, i) => {
+        // Fold in the index so two entries sharing a name don't collide — a
+        // shared key makes the <option> values equal and find() always returns
+        // the first, leaving the second folder unreachable.
+        const key = `${entry.name || entry.sensor || entry.folder_sensor || 'folder'}-${i}`;
+        return {
+          key,
+          label: entry.name || entry.sensor || entry.folder_sensor || `Folder ${i + 1}`,
+          images: this._imagesForSource(entry),
+        };
+      });
+    }
+    const images = this._imagesForSource(this._config);
+    if (this._config.group_by_subfolder) {
+      const grouped = fgcGroupBySubfolder(images, this._t('folder_all'));
+      if (grouped.length) return grouped;
+    }
+    return [{ key: '__single__', label: '', images }];
+  }
+
+  updateImages() {
+    if (!this._hass) return;
+    this._folderSets = this._buildFolderSets();
+    // First render only (the user hasn't picked a folder yet): honour a
+    // configured default_folder so a large library opens on a chosen sub-folder
+    // instead of "All". Once the dropdown is used, _activeFolderKey is set and
+    // this is skipped, so it never overrides a manual choice.
+    if (this._activeFolderKey == null && this._config.default_folder) {
+      this._activeFolderKey = fgcResolveDefaultFolderKey(
+        this._folderSets,
+        this._config.default_folder
+      );
+    }
+    const active =
+      this._folderSets.find((s) => s.key === this._activeFolderKey) ||
+      this._folderSets[0];
+    this._activeFolderKey = active ? active.key : null;
+    this._images = active ? active.images : [];
     this.renderGallery();
   }
 
@@ -626,6 +823,26 @@ class FolderGalleryCard extends HTMLElement {
           overflow: hidden;
         }
         
+        .folder-select {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 8px 16px 12px;
+        }
+        .folder-select label {
+          font-size: 0.9em;
+          color: var(--secondary-text-color);
+        }
+        .folder-select-input {
+          flex: 1;
+          padding: 6px 8px;
+          border-radius: 6px;
+          border: 1px solid var(--divider-color, #e0e0e0);
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color);
+          font: inherit;
+        }
+
         .card-header {
           font-size: 1.2em;
           font-weight: 500;
@@ -899,6 +1116,36 @@ class FolderGalleryCard extends HTMLElement {
     return `/api/samsungtv_smart/thumbnail?path=${encodeURIComponent(path)}&w=${w}`;
   }
 
+  _folderSelectorHtml() {
+    // Only shown when there is more than one folder to choose between.
+    if (!this._folderSets || this._folderSets.length < 2) return '';
+    const options = this._folderSets
+      .map(
+        (s) =>
+          `<option value="${encodeURIComponent(s.key)}"${
+            s.key === this._activeFolderKey ? ' selected' : ''
+          }>${fgcEscapeHtml(s.label)}</option>`
+      )
+      .join('');
+    return `
+      <div class="folder-select">
+        <label>${fgcEscapeHtml(this._t('folder_label'))}</label>
+        <select class="folder-select-input">${options}</select>
+      </div>
+    `;
+  }
+
+  _wireFolderSelector(container) {
+    const select = container.querySelector('.folder-select-input');
+    if (!select) return;
+    select.addEventListener('change', (e) => {
+      this._activeFolderKey = decodeURIComponent(e.target.value);
+      const set = this._folderSets.find((s) => s.key === this._activeFolderKey);
+      this._images = set ? set.images : [];
+      this.renderGallery();
+    });
+  }
+
   renderGallery() {
     const container = this.shadowRoot.querySelector('.gallery-container');
     const countEl = this.shadowRoot.querySelector('.image-count');
@@ -909,8 +1156,11 @@ class FolderGalleryCard extends HTMLElement {
       countEl.textContent = this._t('images_count', { n: this._images.length });
     }
 
+    const selector = this._folderSelectorHtml();
+
     if (this._images.length === 0) {
       container.innerHTML = `
+        ${selector}
         <div class="empty-state">
           <ha-icon icon="mdi:image-off"></ha-icon>
           <div>${this._t('no_images')}</div>
@@ -919,10 +1169,12 @@ class FolderGalleryCard extends HTMLElement {
           </div>
         </div>
       `;
+      this._wireFolderSelector(container);
       return;
     }
 
     container.innerHTML = `
+      ${selector}
       <div class="gallery-grid">
         ${this._images.map((img, index) => `
           <div class="gallery-item" data-index="${index}" data-path="${img.path}" data-content-id="${img.content_id || ''}">
@@ -938,6 +1190,8 @@ class FolderGalleryCard extends HTMLElement {
         `).join('')}
       </div>
     `;
+
+    this._wireFolderSelector(container);
 
     // Add click + long-press handlers.
     // Long-press is detected with a pointer timer rather than the `contextmenu`
@@ -1016,7 +1270,7 @@ class FolderGalleryCard extends HTMLElement {
           }
           this._dtIndex = -1;
           this._dtTime = 0;
-          this.executeAction(this._images[index], this._config.double_tap_action);
+          this._runGesture(this._images[index], this._config.double_tap_action);
         } else {
           this._dtIndex = index;
           this._dtTime = now;
@@ -1054,7 +1308,7 @@ class FolderGalleryCard extends HTMLElement {
     if (actionBtn) {
       actionBtn.addEventListener('click', () => {
         if (this._selectedImage) {
-          this.executeAction(this._selectedImage);
+          this._runLightboxAction(this._selectedImage, 'select');
           this.closeLightbox();
         }
       });
@@ -1070,7 +1324,7 @@ class FolderGalleryCard extends HTMLElement {
     if (uploadBtn) {
       uploadBtn.addEventListener('click', () => {
         if (this._selectedImage) {
-          this.executeAction(this._selectedImage, this._config.action);
+          this._runLightboxAction(this._selectedImage, 'upload');
           this.closeLightbox();
         }
       });
@@ -1098,75 +1352,163 @@ class FolderGalleryCard extends HTMLElement {
     this._selectedImage = imageData;
     img.src = imageData.path;
     lightbox.classList.add('open');
+    this._liftOverlay();
 
-    // Which action buttons to show. When `gallery_type` is set, it forces the
-    // button set for the whole gallery, so e.g. an upload folder always offers
-    // Upload even if a filename happens to look like a content id. Otherwise
-    // fall back to per-image detection from the content_id prefix.
-    let showSelect;
-    let showUnfavourite;
-    let showUpload;
-    let showDelete;
+    // Which action buttons to show: gallery_type forces a fixed set for the
+    // whole card, otherwise the set is inferred per image from the content id.
+    // See fgcLightboxButtons (pure, unit-tested).
+    const btns = fgcLightboxButtons(
+      this._config.gallery_type,
+      imageData.content_id || imageData.name || ''
+    );
+    if (actionBtn) actionBtn.style.display = btns.select ? 'inline-block' : 'none';
+    if (unfavouriteBtn) unfavouriteBtn.style.display = btns.unfavourite ? 'inline-block' : 'none';
+    if (uploadBtn) uploadBtn.style.display = btns.upload ? 'inline-block' : 'none';
+    if (deleteBtn) deleteBtn.style.display = btns.delete ? 'inline-block' : 'none';
+  }
 
-    const gt = (this._config.gallery_type || 'auto').toLowerCase();
-    if (gt === 'personal') {
-      showSelect = true;  showUnfavourite = false; showUpload = false; showDelete = true;
-    } else if (gt === 'favorites' || gt === 'favourites') {
-      showSelect = true;  showUnfavourite = true;  showUpload = false; showDelete = false;
-    } else if (gt === 'upload') {
-      showSelect = false; showUnfavourite = false; showUpload = true;  showDelete = false;
-    } else {
-      // auto: infer from the content id
-      const contentId = imageData.content_id || imageData.name || '';
-      const upper = contentId.toUpperCase();
-      const isSam = upper.startsWith('SAM-') || upper.startsWith('SAM_');
-      const isMy = upper.startsWith('MY-') || upper.startsWith('MY_');
-      const isOther = !isSam && !isMy;
-      showSelect = isSam || isMy;
-      showUnfavourite = isSam;
-      showUpload = isOther;
-      showDelete = isMy;
-    }
-
-    if (actionBtn) actionBtn.style.display = showSelect ? 'inline-block' : 'none';
-    if (unfavouriteBtn) unfavouriteBtn.style.display = showUnfavourite ? 'inline-block' : 'none';
-    if (uploadBtn) uploadBtn.style.display = showUpload ? 'inline-block' : 'none';
-    if (deleteBtn) deleteBtn.style.display = showDelete ? 'inline-block' : 'none';
+  // The configured actions, in the order the lightbox looks at them: the legacy
+  // `action:` block first, then the gesture actions written in object form.
+  _configuredActions() {
+    const c = this._config;
+    return [c.action, c.tap_action, c.double_tap_action, c.hold_action].filter(
+      (a) => a && typeof a === 'object'
+    );
   }
 
   _getEntityId() {
-    if (this._config.action && this._config.action.target && this._config.action.target.entity_id)
-      return this._config.action.target.entity_id;
-    if (this._config.action && this._config.action.data && this._config.action.data.entity_id)
-      return this._config.action.data.entity_id;
-    // Fallback to the dedicated Frame TV entity, so the lightbox buttons still
-    // resolve a target even when no `action` is configured (e.g. tap opens the
-    // lightbox and there is no separate tap action).
-    return this._config.frame_tv_entity || this._config.tv_entity || '';
+    // The TV the lightbox buttons act on. It used to come from `action:` only,
+    // so the documented "tap: lightbox / double_tap: perform_action" layout
+    // (no `action:` key) left Delete with target.entity_id '' ("expected 'all'
+    // or 'none'") and Select doing nothing (#416). A gesture action's target
+    // is just as good a source.
+    const entityOf = (a) =>
+      (a.target && a.target.entity_id) || (a.data && a.data.entity_id) || '';
+    const legacy = this._config.action;
+    if (legacy && typeof legacy === 'object' && entityOf(legacy)) return entityOf(legacy);
+    if (this._config.frame_tv_entity || this._config.tv_entity)
+      return this._config.frame_tv_entity || this._config.tv_entity;
+    for (const a of this._configuredActions()) {
+      const id = entityOf(a);
+      if (id) return id;
+    }
+    return '';
   }
 
-  _callUnfavourite(imageData) {
-    if (!this._hass) return;
-    const entityId = this._getEntityId();
-    const contentId = imageData.content_id || imageData.name || '';
-    this._hass.callService(
-      'samsungtv_smart', 'art_set_favourite',
-      { content_id: contentId, status: 'off' },
-      { entity_id: entityId }
+  // Run the lightbox's Select (art_select_image) or Upload (art_upload) button.
+  // The legacy `action:` block keeps priority, so a gallery wired to some other
+  // service still runs it. Otherwise use the gesture action that calls the same
+  // service, and as a last resort the gallery type's standard call on the TV the
+  // card resolves - a lightbox reached by any gesture then works (#416).
+  _runLightboxAction(imageData, kind) {
+    if (this._config.action && typeof this._config.action === 'object') {
+      this.executeAction(imageData, this._config.action);
+      return;
+    }
+    const service = kind === 'upload' ? 'art_upload' : 'art_select_image';
+    const found = this._configuredActions().find((a) =>
+      (a.perform_action || a.service || '').endsWith(service)
     );
-    this.showToast(this._t('removed_fav'));
+    if (found) {
+      this.executeAction(imageData, found);
+      return;
+    }
+    const entityId = this._getEntityId();
+    if (!entityId) {
+      this.showToast(this._t('error', { msg: this._t('no_tv') }), true);
+      return;
+    }
+    this.executeAction(imageData, {
+      perform_action: `samsungtv_smart.${service}`,
+      target: { entity_id: entityId },
+      data:
+        kind === 'upload'
+          ? { file_path: '{{file_path}}' }
+          : { content_id: '{{content_id}}' },
+    });
   }
 
-  _callDelete(imageData) {
+  // A double tap or long press: an action object, or 'lightbox' to open the
+  // preview. 'lightbox' used to be read for tap_action only, so
+  // `double_tap_action: lightbox` did nothing at all (#416).
+  _runGesture(imageData, gesture) {
+    if (gesture === 'lightbox') {
+      this.openLightbox(imageData);
+    } else if (gesture === 'more-info' || (gesture && gesture.action === 'more-info')) {
+      if (this._config.entity)
+        this.fireEvent('hass-more-info', { entityId: this._config.entity });
+    } else if (gesture && typeof gesture === 'object' && gesture.action !== 'none') {
+      this.executeAction(imageData, gesture);
+    }
+  }
+
+  // Both services return {success} or {error} and declare SupportsResponse, so
+  // wait for the answer and toast the real outcome. Toasting right after the
+  // call (before it returned) told the user an action had happened when the TV
+  // never confirmed it (#401). notifyOnError=false, returnResponse=true.
+  //
+  // They are ENTITY services, and Home Assistant keys an entity service's
+  // response by entity id: {"media_player.x": {"error": "..."}}. Reading
+  // response.error straight off found undefined and toasted success for every
+  // answer (#405). Fall back to the single entry when the id we targeted is
+  // not the key (a target given as a device or area resolves to another).
+  _serviceError(result, entityId) {
+    const response = result && result.response;
+    if (!response || typeof response !== 'object') return null;
+    let entry = response[entityId];
+    if (!entry) {
+      const entries = Object.values(response).filter(
+        (v) => v && typeof v === 'object'
+      );
+      if (entries.length === 1) entry = entries[0];
+    }
+    return (entry && entry.error) || null;
+  }
+
+  async _callUnfavourite(imageData) {
     if (!this._hass) return;
     const entityId = this._getEntityId();
+    if (!entityId) {
+      this.showToast(this._t('error', { msg: this._t('no_tv') }), true);
+      return;
+    }
     const contentId = imageData.content_id || imageData.name || '';
-    this._hass.callService(
-      'samsungtv_smart', 'art_delete',
-      { content_id: contentId },
-      { entity_id: entityId }
-    );
-    this.showToast(this._t('artwork_deleted'));
+    try {
+      const result = await this._hass.callService(
+        'samsungtv_smart', 'art_set_favourite',
+        { content_id: contentId, status: 'off' },
+        { entity_id: entityId },
+        false, true
+      );
+      const err = this._serviceError(result, entityId);
+      if (err) this.showToast(this._t('error', { msg: err }), true);
+      else this.showToast(this._t('removed_fav'));
+    } catch (e) {
+      this.showToast(this._t('error', { msg: e.message }), true);
+    }
+  }
+
+  async _callDelete(imageData) {
+    if (!this._hass) return;
+    const entityId = this._getEntityId();
+    if (!entityId) {
+      this.showToast(this._t('error', { msg: this._t('no_tv') }), true);
+      return;
+    }
+    const contentId = imageData.content_id || imageData.name || '';
+    try {
+      const result = await this._hass.callService(
+        'samsungtv_smart', 'art_delete',
+        { content_id: contentId },
+        { entity_id: entityId },
+        false, true
+      );
+      const err = this._serviceError(result, entityId);
+      if (err) this.showToast(this._t('error', { msg: err }), true);
+      else this.showToast(this._t('artwork_deleted'));
+    } catch (e) {
+      this.showToast(this._t('error', { msg: e.message }), true);
+    }
   }
 
   closeLightbox() {
@@ -1174,6 +1516,34 @@ class FolderGalleryCard extends HTMLElement {
     if (lightbox) {
       lightbox.classList.remove('open');
       this._selectedImage = null;
+    }
+    this._liftOverlay();
+  }
+
+  // The lightbox and the Frame chooser are position:fixed with a high
+  // z-index, but that z-index only ranks them inside this card. In a stack
+  // (vertical-stack, a Bubble Card pop-up) a card placed after this one is
+  // painted on top of them, so e.g. the upload card's form showed through the
+  // lightbox. While either overlay is open, raise the card itself above its
+  // siblings; put it back when both are closed.
+  _liftOverlay() {
+    const root = this.shadowRoot;
+    const open = ['lightbox', 'frame-chooser'].some((id) =>
+      root.getElementById(id)?.classList.contains('open')
+    );
+    if (open) {
+      if (this._liftedStyle === undefined) {
+        this._liftedStyle = {
+          position: this.style.position,
+          zIndex: this.style.zIndex,
+        };
+      }
+      if (!this.style.position) this.style.position = 'relative';
+      this.style.zIndex = '1000';
+    } else if (this._liftedStyle !== undefined) {
+      this.style.position = this._liftedStyle.position;
+      this.style.zIndex = this._liftedStyle.zIndex;
+      this._liftedStyle = undefined;
     }
   }
 
@@ -1223,7 +1593,7 @@ class FolderGalleryCard extends HTMLElement {
     const imageData = this._images[index];
     
     if (this._config.hold_action) {
-      this.executeAction(imageData, this._config.hold_action);
+      this._runGesture(imageData, this._config.hold_action);
     } else {
       this.openLightbox(imageData);
     }
@@ -1275,7 +1645,10 @@ class FolderGalleryCard extends HTMLElement {
       if (typeof obj === 'string') {
         return obj
           .replace(/\{\{image_path\}\}/g, imageData.path)
-          .replace(/\{\{file_path\}\}/g, imageData.path.replace('/local/', '/config/www/'))
+          .replace(
+            /\{\{file_path\}\}/g,
+            imageData.file || imageData.path.replace('/local/', '/config/www/')
+          )
           .replace(/\{\{filename\}\}/g, imageData.filename)
           .replace(/\{\{name\}\}/g, imageData.name)
           .replace(/\{\{content_id\}\}/g, imageData.content_id || '')
@@ -1413,11 +1786,13 @@ class FolderGalleryCard extends HTMLElement {
     };
 
     chooser.classList.add('open');
+    this._liftOverlay();
   }
 
   _closeFrameChooser() {
     const chooser = this.shadowRoot.getElementById('frame-chooser');
     if (chooser) chooser.classList.remove('open');
+    this._liftOverlay();
   }
 
   showToast(message, isError = false) {
@@ -1495,6 +1870,7 @@ class FolderGalleryCardEditor extends HTMLElement {
   _actionKind(action) {
     // Map a config action back to a gesture preset:
     // select | upload | delete | unfavourite | none.
+    if (action === 'lightbox') return 'lightbox';
     if (!action || typeof action !== 'object') return 'none';
     const svc = (action.service || action.perform_action || '').toLowerCase();
     if (svc.includes('art_select_image')) return 'select';
@@ -1528,7 +1904,8 @@ class FolderGalleryCardEditor extends HTMLElement {
   }
 
   // Gesture presets available for the current gallery_type. Each entry is
-  // { v: kind, l: label }. `lightbox` (preview) is offered for single tap only.
+  // { v: kind, l: label }. `lightbox` (preview) is offered for every gesture:
+  // tap to display, double tap to preview is a layout people want (#416).
   _gestureOptions(includeLightbox) {
     const gt = (this._config.gallery_type || 'auto').toLowerCase();
     const opts = [{ v: 'none', l: this._t('g_nothing') }];
@@ -1552,6 +1929,8 @@ class FolderGalleryCardEditor extends HTMLElement {
   // the card's setConfig can detect the missing entity and refuse to save.
   _buildAction(kind, tvEntity) {
     if (kind === 'none' || !kind) return null;
+    // The preview is a gesture of its own, not a service call (#416).
+    if (kind === 'lightbox') return 'lightbox';
     const target = tvEntity ? { entity_id: tvEntity } : undefined;
     switch (kind) {
       case 'select':
@@ -1641,6 +2020,17 @@ class FolderGalleryCardEditor extends HTMLElement {
       </div>
 
       <div class="form-row">
+        <label><input type="checkbox" id="group_by_subfolder" ${this._config.group_by_subfolder ? 'checked' : ''}>${this._t('ed_group_sub')}</label>
+        <span class="hint">${this._t('ed_group_sub_hint')}</span>
+      </div>
+
+      <div class="form-row">
+        <label>${this._t('ed_default_folder')}</label>
+        <input type="text" id="default_folder" value="${fgcEscapeHtml(this._config.default_folder || '')}" placeholder="${this._t('ed_default_folder_ph')}">
+        <span class="hint">${this._t('ed_default_folder_hint')}</span>
+      </div>
+
+      <div class="form-row">
         <label>${this._t('ed_columns')}</label>
         <input type="number" id="columns" value="${this._config.columns || 4}" min="1" max="10">
       </div>
@@ -1687,7 +2077,7 @@ class FolderGalleryCardEditor extends HTMLElement {
       <div class="form-row">
         <label>${this._t('ed_double_tap')}</label>
         <select id="_dtap_kind">
-          ${this._gestureOptions(false)
+          ${this._gestureOptions(true)
             .map((o) => `<option value="${o.v}" ${sel(o.v, dtapKind)}>${o.l}</option>`)
             .join('')}
         </select>
@@ -1695,7 +2085,7 @@ class FolderGalleryCardEditor extends HTMLElement {
       <div class="form-row">
         <label>${this._t('ed_long_press')}</label>
         <select id="_hold_kind">
-          ${this._gestureOptions(false)
+          ${this._gestureOptions(true)
             .map((o) => `<option value="${o.v}" ${sel(o.v, holdKind)}>${o.l}</option>`)
             .join('')}
         </select>
@@ -1710,6 +2100,8 @@ class FolderGalleryCardEditor extends HTMLElement {
       'columns',
       'image_height',
       'gallery_type',
+      'group_by_subfolder',
+      'default_folder',
       'server_thumbnails',
       'thumbnail_width',
       '_tv_entity',
@@ -1737,6 +2129,8 @@ class FolderGalleryCardEditor extends HTMLElement {
     cfg.columns = parseInt(g('columns').value, 10) || 4;
     cfg.image_height = g('image_height').value || '150px';
     cfg.server_thumbnails = g('server_thumbnails').checked;
+    cfg.group_by_subfolder = g('group_by_subfolder').checked || undefined;
+    cfg.default_folder = g('default_folder').value.trim() || undefined;
     cfg.thumbnail_width = parseInt(g('thumbnail_width').value, 10) || 400;
     const gt = g('gallery_type').value;
     cfg.gallery_type = gt && gt !== 'auto' ? gt : undefined;
@@ -1749,7 +2143,7 @@ class FolderGalleryCardEditor extends HTMLElement {
     // Only keep gesture kinds that are valid for the selected gallery type
     // (e.g. switching to "upload" drops a stale "select"/"delete" choice).
     const validTap = new Set(this._gestureOptions(true).map((o) => o.v));
-    const validGesture = new Set(this._gestureOptions(false).map((o) => o.v));
+    const validGesture = new Set(this._gestureOptions(true).map((o) => o.v));
     const clamp = (kind, valid) => (valid.has(kind) ? kind : 'none');
 
     // Single tap
@@ -1809,7 +2203,7 @@ window.customCards.push({
 });
 
 console.info(
-  '%c FOLDER-GALLERY-CARD %c v1.5.0 ',
+  '%c FOLDER-GALLERY-CARD %c v1.6.0 ',
   'color: white; background: #03a9f4; font-weight: bold;',
   'color: #03a9f4; background: white; font-weight: bold;'
 );
