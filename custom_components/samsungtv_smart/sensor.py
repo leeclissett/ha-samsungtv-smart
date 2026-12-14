@@ -69,6 +69,7 @@ from .const import (
     DATA_CFG,
     DATA_IP_CONTROL_STATE_COORDINATOR,
     DATA_ST_POWER,
+    DATA_THUMBNAIL_AUTO_FETCH,
     DEFAULT_CONTENT_LIST_INTERVAL,
     DEFAULT_IP_CONTROL_POLL_INTERVAL,
     DEFAULT_PORT,
@@ -2508,6 +2509,10 @@ class FrameArtSensor(ChangedCoordinatorEntity, SensorEntity):
         """
         self.coordinator._thumbnail_fetch_enabled = enabled
         self.coordinator._thumbnail_failures = 0
+        # FORK PATCH: the same switch allows the post-upload thumbnail retries.
+        self.hass.data.setdefault(DOMAIN, {}).setdefault(self._entry.entry_id, {})[
+            DATA_THUMBNAIL_AUTO_FETCH
+        ] = enabled
         result = {
             "service": "enable_thumbnail_fetch",
             "success": True,

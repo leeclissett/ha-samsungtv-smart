@@ -40,6 +40,9 @@ DATA_CFG_YAML = "cfg_yaml"
 DATA_OPTIONS = "options"
 DATA_ENTRY_DATA = "entry_data"  # Snapshot of entry.data to detect data changes
 DATA_ART_API = "art_api"  # Shared Frame Art API instance
+# FORK PATCH: post-upload thumbnail retries run only when automatic thumbnail
+# fetching is turned on (enable_thumbnail_fetch); off by default.
+DATA_THUMBNAIL_AUTO_FETCH = "thumbnail_auto_fetch"
 # Set once IP Control's Art Mode reading has been seen contradicting the TV's
 # own art_mode_changed broadcast (#466): Art Mode is then read from the Art
 # channel for this TV until the entry reloads. See media_player.
