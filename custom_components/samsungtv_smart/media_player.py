@@ -187,6 +187,7 @@ from .const import (
     DATA_IP_CONTROL_STATE_COORDINATOR,
     DATA_MOBILEBFF,
     DATA_OPTIONS,
+    DATA_THUMBNAIL_AUTO_FETCH,
     DEFAULT_APP,
     DEFAULT_ART_FOLDER_DELETE,
     DEFAULT_ART_FOLDER_INTERVAL,
@@ -7378,6 +7379,19 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         as soon as it's available so the gallery fills in without waiting for an
         unrelated later refresh.
         """
+        # FORK PATCH: off unless automatic thumbnail fetching was turned on with
+        # enable_thumbnail_fetch. On a 2020 Frame (QE43LS03T) a thumbnail request
+        # around a fresh upload preceded the art app dropping and the TV leaving
+        # Art Mode for the HDMI input (14 Dec 2026), as a failed fetch did in
+        # October. art_get_thumbnail(s_batch) still fetch on request.
+        entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry_id) or {}
+        if not entry_data.get(DATA_THUMBNAIL_AUTO_FETCH, False):
+            self._log.debug(
+                "Frame Art: no delayed thumbnail fetch for %s "
+                "(automatic thumbnail fetching is off)",
+                content_id,
+            )
+            return
         # ~6.5 min total: covers the multi-minute generation delay seen in logs.
         retry_delays = [15, 30, 60, 120, 180]
         self._thumbnail_retry_pending.add(content_id)
